@@ -253,8 +253,12 @@ fn themes_masters_and_layouts_survive_a_round_trip() {
     // A second save keeps the same theme and master parts.
     let names = |bytes: &[u8]| {
         let z = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
-        let mut v: Vec<String> =
-            z.file_names().filter_map(|n| n.ok()).filter(|n| n.contains("theme") || n.contains("slideMaster") || n.contains("slideLayout")).map(|n| n.into_owned()).collect();
+        let mut v: Vec<String> = z
+            .file_names()
+            .filter_map(|n| n.ok())
+            .filter(|n| n.contains("theme") || n.contains("slideMaster") || n.contains("slideLayout"))
+            .map(|n| n.into_owned())
+            .collect();
         v.sort();
         v
     };
