@@ -97,7 +97,7 @@ craft-ui = { git = "https://github.com/miqbalf/craft-libs", rev = "0434267cbc037
 craft-share = { git = "https://github.com/miqbalf/craft-libs", rev = "0434267cbc03705d1a4a22986bfc533ae92b812b", version = "0.1.0" }
 i_overlay = "9"
 quick-xml = "0.41"
-zip = { version = "3", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 # ui
