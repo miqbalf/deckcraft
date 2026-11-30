@@ -487,6 +487,9 @@ pub struct Clipboard {
     pub source_theme: Option<SourceTheme>,
     /// How many times the shapes were pasted (each paste offsets further).
     pub pastes: u32,
+    /// Tells this copy from others: it rides in the copied HTML, so a paste of the same copy
+    /// (this window's, or another window's that was pasted here before) keeps counting `pastes`.
+    pub mark: String,
 }
 
 pub struct Session {
@@ -948,5 +951,7 @@ pub(crate) fn push_undo(st: &mut DocState, e: HistoryEntry) {
 mod soak_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_clipboard;
 #[cfg(test)]
 mod tests_keys;

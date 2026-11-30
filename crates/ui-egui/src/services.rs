@@ -177,6 +177,13 @@ pub struct Services {
     pub clipboard_html: Option<Box<dyn FnMut() -> Option<String>>>,
     /// Put HTML and its plain-text alternative on the system clipboard. `true` when it landed.
     pub clipboard_set_html: Option<Box<dyn FnMut(&str, &str) -> bool>>,
+    /// Put a copy on the system clipboard: its text, its HTML and, for a lone picture, the PNG
+    /// (the browser, which writes all three at once). Taken before `clipboard_set_html`. `true`
+    /// when it landed.
+    pub clipboard_set_rich: Option<Box<dyn FnMut(&str, &str, Option<&[u8]>) -> bool>>,
+    /// The browser's paste events with everything they carried (HTML, text, picture files): the
+    /// window takes one per frame as its paste ([`crate::browser_paste`]).
+    pub browser_paste: Option<crate::browser_paste::BrowserPaste>,
     /// Audio output for media playback (cpal on desktop); without one media plays silently.
     pub audio_out: Option<Box<dyn deckcraft_media::AudioOut>>,
     /// How many displays are connected, when the host can tell: Presenter View needs a second.

@@ -461,10 +461,26 @@ impl<H: Hub> DeckLive<H> {
             return session.execute(id, params).map_err(|e| e.to_string());
         }
         self.map.refused = None;
+        // A paste leaves out what the room can't share yet (pictures, video, audio, tables,
+        // charts, slides' animations and comments) and says so, instead of being refused whole.
+        let shared;
+        let params = if matches!(id, "edit.paste" | "edit.pasteSpecial") && (params.is_object() || params.is_null()) {
+            let mut p = params.clone();
+            p["shareable"] = Value::Bool(true);
+            shared = p;
+            &shared
+        } else {
+            params
+        };
         let done = session.execute(id, params);
         self.flush(session);
         if let Some(why) = self.map.refused.take() {
             return Err(why);
+        }
+        if let Ok(v) = &done
+            && let Some(text) = v.get("notice").and_then(Value::as_str)
+        {
+            self.map.notices.push(Notice { text: text.to_owned(), restore: None });
         }
         done.map_err(|e| {
             let e = e.to_string();

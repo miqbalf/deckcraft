@@ -31,6 +31,7 @@ pub fn fork_update_source() -> craft_update::updater::CheckSource {
 pub mod udincraft_updates;
 
 pub mod backstage;
+pub mod browser_paste;
 pub mod canvas;
 pub mod capture;
 pub mod control;
@@ -318,8 +319,15 @@ pub struct SlideApp {
     print_previews: app::files::PrintPreviews,
     #[cfg(not(target_arch = "wasm32"))]
     updates_rt: updates_ui::Runtime,
-    /// Text for the system clipboard from a Copy or Cut command, handed over on the next frame.
-    pending_copy: Option<String>,
+    /// A Copy or Cut command's text, HTML and lone picture (PNG) for the system clipboard,
+    /// handed over at the end of the frame.
+    pending_copy: Option<(String, String, Option<Vec<u8>>)>,
+    /// What the browser's paste event for this frame's paste carried (HTML and picture files).
+    web_paste: Option<browser_paste::PastePayload>,
+    /// The browser's copy and paste keys (Google Docs' mapping): Ctrl+Shift+V pastes text only,
+    /// Ctrl+Alt+C and Ctrl+Alt+V copy and paste formatting. Off on the desktop, which follows the
+    /// presentation program's keys (Ctrl+Shift+C and Ctrl+Shift+V, Ctrl+Alt+V for Paste Special).
+    pub web_keys: bool,
     /// Bounded screenshot completion slots for the control channel (egui 0.37 callbacks).
     capture: capture::Capture,
     styled: bool,

@@ -1,584 +1,737 @@
-//! Rich text on the system clipboard, as HTML.
+//! Rich text, pictures and DeckCraft objects on the system clipboard, as HTML (W8).
 //!
-//! Pages and Keynote put copied text on the pasteboard as HTML (and plain text). DeckCraft writes
-//! the same pair when it copies, and reads it back on paste: bold, italic and underline survive.
-//! Anything else in the markup is skipped. A hostile fragment is capped, never executed.
+//! Copy writes one HTML fragment that every editor reads: paragraphs and bullets as `<p>` and
+//! `<ul>`/`<ol>`, each run's font, size, colour, highlight, bold, italic, underline, strike,
+//! superscript and link, and pictures as PNG `data:` URIs. Around it sits a `<div>` whose
+//! [`CLIP_ATTR`] attribute carries the copied shapes, slides and text in DeckCraft's own model
+//! (JSON, deflated, base64), so a paste in another DeckCraft window or tab gets them back whole.
+//! Custom clipboard types don't survive browsers and the system clipboard; an attribute inside
+//! `text/html` does (CP-W0 §2, ONLYOFFICE's `docData` does the same).
+//!
+//! Paste reads other programs' HTML with craft-html (Word's CF_HTML and `mso-list` paragraphs,
+//! Google Docs and Slides spans, ONLYOFFICE, LibreOffice `<font>`), into a text body, tables and
+//! pictures. A hostile fragment is capped, never executed.
 
-use std::borrow::Cow;
+use std::sync::Arc;
 
-use deckcraft_model::text::{Paragraph, Run, RunProps, TextBody};
+use craft_flow::{FBlock, Fmt, Inline, Kind, Para};
+use deckcraft_model::resolve::{self, Ctx};
+use deckcraft_model::style::{ColorBase, ColorRef, Fill};
+use deckcraft_model::text::{Action, Align, Bullet, Hyperlink, Paragraph, Run, RunKind, RunProps, Strike, TextBody};
+use deckcraft_model::{MediaItem, Shape, ShapeKind, Slide};
+use serde::{Deserialize, Serialize};
 
-const MAX_HTML: usize = 1 << 20;
+use super::{base64_decode, base64_encode};
+
+/// Largest HTML read on paste (pictures ride inside it as `data:` URIs).
+pub const MAX_HTML: usize = 64 << 20;
+/// Largest text part of the copied HTML: beyond it the copy carries no formatting.
+const MAX_TEXT_HTML: usize = 4 << 20;
+/// Largest DeckCraft payload put in the copied HTML (base64): a bigger copy pastes through the
+/// HTML alone in another window, and whole within this one.
+const MAX_PAYLOAD: usize = 48 << 20;
+/// Largest payload unpacked on paste.
+const MAX_UNPACKED: usize = 256 << 20;
+/// Pictures larger than this many pixels go out without their PNG.
+const MAX_PNG_PIXELS: u64 = 40_000_000;
+/// Longest side of a picture written as PNG.
+const MAX_PNG_SIDE: u32 = 8192;
 const MAX_PARAS: usize = 2_000;
 const MAX_RUNS: usize = 10_000;
+/// Most pictures one paste inserts.
+pub const MAX_PICTURES: usize = 20;
 
-/// HTML for `body`: one `<p>` per paragraph, `<b>`, `<i>` and `<u>` for the formatting.
+/// The attribute that carries DeckCraft's own copy inside `text/html`.
+pub const CLIP_ATTR: &str = "data-deckcraft-clip";
+/// The payload format's version prefix.
+const WIRE_PREFIX: &str = "dc1.";
+
+// ---------------------------------------------------------------------------------------------
+// Copy: text bodies as HTML
+// ---------------------------------------------------------------------------------------------
+
+/// `body` with every run's and paragraph's look as it shows in `shape` (placeholder, master and
+/// theme resolved): a theme font becomes its face, a scheme colour its RGB, an inherited size and
+/// bullet are written down. Other programs know nothing of the theme, so the copy carries these.
+pub fn resolved(ctx: &Ctx, shape: &Shape, body: &TextBody) -> TextBody {
+    let mut out = body.clone();
+    for (p, src) in out.paragraphs.iter_mut().zip(&body.paragraphs) {
+        p.props = resolve::para(ctx, shape, src);
+        for r in &mut p.runs {
+            let eff = resolve::run(ctx, shape, src, &r.props);
+            r.props = resolved_run(ctx, eff);
+        }
+    }
+    out
+}
+
+fn resolved_run(ctx: &Ctx, eff: RunProps) -> RunProps {
+    let mut np = eff.clone();
+    np.font = Some(resolve::font_family(ctx, &eff)).filter(|f| !f.is_empty());
+    np.fill = Some(Fill::Solid { color: ColorRef::rgb(resolve::text_color(ctx, &eff)) });
+    np.highlight = eff.highlight.as_ref().map(|c| ColorRef::rgb(ctx.color(c, None)));
+    np
+}
+
+/// HTML for `body`: paragraphs and lists with each run's formatting written out. A body too big
+/// for [`MAX_TEXT_HTML`] goes out as its plain paragraphs, or as "" when even those don't fit (a
+/// cut-off prefix would paste as if it were the whole text).
 pub fn body_to_html(body: &TextBody) -> String {
-    let mut out = String::new();
-    for (i, p) in body.paragraphs.iter().enumerate() {
-        let prefix = if i > 0 { "<br><p>" } else { "<p>" };
-        if !push_if_fits(&mut out, prefix, 4) {
-            return plain_html(body);
-        }
-        for r in &p.runs {
-            let (open, close) = tags(&r.props);
-            if !push_if_fits(&mut out, &open, close.len() + 4) {
-                return plain_html(body);
-            }
-            match &r.kind {
-                deckcraft_model::text::RunKind::Break => {
-                    if !push_if_fits(&mut out, "<br>", close.len() + 4) {
-                        return plain_html(body);
-                    }
-                }
-                _ => {
-                    if !push_escaped_bounded(&mut out, &r.text, close.len() + 4) {
-                        return plain_html(body);
-                    }
-                }
-            }
-            out.push_str(&close);
-        }
-        out.push_str("</p>");
+    let mut w = HtmlWriter::new(MAX_TEXT_HTML);
+    if w.body(body, true) {
+        return w.out;
     }
-    out
+    let mut w = HtmlWriter::new(MAX_TEXT_HTML);
+    if w.body(body, false) { w.out } else { String::new() }
 }
 
-/// The text without formatting, or "" (no HTML on the clipboard) when even that is too big: a
-/// cut-off prefix would paste as if it were the whole text.
-fn plain_html(body: &TextBody) -> String {
-    let mut out = String::new();
-    for (i, p) in body.paragraphs.iter().enumerate() {
-        let prefix = if i > 0 { "<br><p>" } else { "<p>" };
-        if !push_if_fits(&mut out, prefix, 4) {
-            return String::new();
+/// Writes HTML up to a size limit.
+struct HtmlWriter {
+    out: String,
+    limit: usize,
+    /// The open lists, outermost first: `ul` or `ol`.
+    lists: Vec<&'static str>,
+}
+
+impl HtmlWriter {
+    fn new(limit: usize) -> Self {
+        HtmlWriter { out: String::new(), limit, lists: Vec::new() }
+    }
+
+    fn push(&mut self, s: &str) -> bool {
+        if self.out.len().saturating_add(s.len()) > self.limit {
+            return false;
+        }
+        self.out.push_str(s);
+        true
+    }
+
+    fn text(&mut self, s: &str) -> bool {
+        self.push(&esc(s))
+    }
+
+    /// The paragraphs of `body`; `formatted` false writes the words only. `false` when the limit
+    /// was reached.
+    fn body(&mut self, body: &TextBody, formatted: bool) -> bool {
+        for p in &body.paragraphs {
+            if !self.paragraph(p, formatted) {
+                return false;
+            }
+        }
+        self.close_lists(0)
+    }
+
+    fn close_lists(&mut self, depth: usize) -> bool {
+        while self.lists.len() > depth {
+            let tag = self.lists.pop().unwrap_or("ul");
+            if !self.push(&format!("</li></{tag}>")) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn paragraph(&mut self, p: &Paragraph, formatted: bool) -> bool {
+        let list = if formatted { list_tag(p) } else { None };
+        let mut style = String::new();
+        if formatted && let Some(a) = p.props.align.and_then(align_css) {
+            style.push_str(&format!("text-align:{a};"));
+        }
+        let ok = match list {
+            Some((tag, kind)) => {
+                let depth = usize::from(p.level.min(8)) + 1;
+                if !self.close_lists(depth) {
+                    return false;
+                }
+                if self.lists.len() == depth {
+                    if self.lists.last() == Some(&tag) {
+                        if !self.push("</li>") {
+                            return false;
+                        }
+                    } else if !self.close_lists(depth - 1) {
+                        return false;
+                    }
+                }
+                while self.lists.len() < depth {
+                    let start = match (&p.props.bullet, self.lists.len() + 1 == depth) {
+                        (Some(Bullet::AutoNum { start_at, .. }), true) if *start_at > 1 => format!(" start=\"{start_at}\""),
+                        _ => String::new(),
+                    };
+                    if !self.push(&format!("<{tag}{start} style=\"margin-top:0;margin-bottom:0\">")) {
+                        return false;
+                    }
+                    self.lists.push(tag);
+                }
+                self.push(&format!("<li style=\"list-style-type:{kind};{style}\">"))
+            }
+            None => self.close_lists(0) && self.push(&format!("<p style=\"margin:0;{style}\">")),
+        };
+        if !ok {
+            return false;
+        }
+        if p.runs.is_empty() || p.runs.iter().all(|r| r.text.is_empty() && matches!(r.kind, RunKind::Text)) {
+            // An empty paragraph keeps its line.
+            if !self.push("<br>") {
+                return false;
+            }
         }
         for r in &p.runs {
-            let fits = if matches!(&r.kind, deckcraft_model::text::RunKind::Break) {
-                push_if_fits(&mut out, "<br>", 4)
+            if !self.run(r, formatted) {
+                return false;
+            }
+        }
+        if list.is_none() { self.push("</p>") } else { true }
+    }
+
+    fn run(&mut self, r: &Run, formatted: bool) -> bool {
+        if matches!(r.kind, RunKind::Break) {
+            return self.push("<br>");
+        }
+        if r.text.is_empty() {
+            return true;
+        }
+        if !formatted {
+            return self.text(&r.text);
+        }
+        let (open, close) = run_tags(&r.props);
+        self.push(&open) && self.text(&r.text) && self.push(&close)
+    }
+}
+
+/// The list a paragraph is an item of: its tag and CSS `list-style-type`.
+fn list_tag(p: &Paragraph) -> Option<(&'static str, &'static str)> {
+    match p.props.bullet.as_ref()? {
+        Bullet::None => None,
+        Bullet::Char { char } => Some((
+            "ul",
+            match char.as_str() {
+                "o" | "◦" | "○" => "circle",
+                "§" | "▪" | "■" | "▫" | "□" => "square",
+                _ => "disc",
+            },
+        )),
+        Bullet::Picture { .. } => Some(("ul", "disc")),
+        Bullet::AutoNum { scheme, .. } => Some(("ol", {
+            let s = scheme.to_ascii_lowercase();
+            if s.starts_with("alphalc") {
+                "lower-alpha"
+            } else if s.starts_with("alphauc") {
+                "upper-alpha"
+            } else if s.starts_with("romanlc") {
+                "lower-roman"
+            } else if s.starts_with("romanuc") {
+                "upper-roman"
             } else {
-                push_escaped_bounded(&mut out, &r.text, 4)
-            };
-            if !fits {
-                return String::new();
+                "decimal"
             }
+        })),
+    }
+}
+
+fn align_css(a: Align) -> Option<&'static str> {
+    Some(match a {
+        Align::Left => return None,
+        Align::Center => "center",
+        Align::Right => "right",
+        Align::Justify | Align::JustLow | Align::Distributed | Align::ThaiDistributed => "justify",
+    })
+}
+
+/// The tags around a run: a link, a span with the font, size, colour and highlight, and the
+/// elements for bold, italic, underline, strike and super-/subscript, which every editor reads.
+fn run_tags(p: &RunProps) -> (String, String) {
+    let mut open = String::new();
+    let mut close = Vec::new();
+    if let Some(Hyperlink { action: Action::Url { url }, .. }) = &p.link
+        && safe_url(url)
+    {
+        open.push_str(&format!("<a href=\"{}\">", esc_attr(url)));
+        close.push("</a>");
+    }
+    let mut css = String::from("white-space:pre-wrap;");
+    if let Some(f) = p.font.as_deref().filter(|f| !f.is_empty() && !f.starts_with('+')) {
+        css.push_str(&format!("font-family:'{}';", f.replace(['\'', '"', ';', '<', '>'], "")));
+    }
+    if let Some(sz) = p.size.filter(|s| s.is_finite() && *s > 0.0) {
+        css.push_str(&format!("font-size:{}pt;", trim_num(sz)));
+    }
+    if let Some(Fill::Solid { color }) = &p.fill
+        && let Some(hex) = rgb_hex(color)
+    {
+        css.push_str(&format!("color:{hex};"));
+    }
+    if let Some(hex) = p.highlight.as_ref().and_then(rgb_hex) {
+        css.push_str(&format!("background-color:{hex};"));
+    }
+    open.push_str(&format!("<span style=\"{css}\">"));
+    close.push("</span>");
+    let mut tag = |on: bool, o: &str, c: &'static str| {
+        if on {
+            open.push_str(o);
+            close.push(c);
         }
-        out.push_str("</p>");
+    };
+    tag(p.bold == Some(true), "<b>", "</b>");
+    tag(p.italic == Some(true), "<i>", "</i>");
+    tag(p.underline.as_deref().is_some_and(|u| !u.eq_ignore_ascii_case("none")), "<u>", "</u>");
+    tag(matches!(p.strike, Some(Strike::Single | Strike::Double)), "<s>", "</s>");
+    tag(p.baseline.is_some_and(|b| b > 0.0), "<sup>", "</sup>");
+    tag(p.baseline.is_some_and(|b| b < 0.0), "<sub>", "</sub>");
+    close.reverse();
+    (open, close.concat())
+}
+
+fn trim_num(v: f64) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// `#rrggbb` for a colour already resolved to RGB.
+fn rgb_hex(c: &ColorRef) -> Option<String> {
+    match &c.base {
+        ColorBase::Rgb { rgb } => Some(format!("#{:02x}{:02x}{:02x}", rgb.r, rgb.g, rgb.b)),
+        _ => None,
+    }
+}
+
+/// Link targets written into copied HTML: web, mail and phone addresses only.
+fn safe_url(url: &str) -> bool {
+    let l = url.trim_start().to_ascii_lowercase();
+    ["http://", "https://", "mailto:", "tel:", "ftp://"].iter().any(|p| l.starts_with(p))
+}
+
+/// Text escaped for HTML.
+pub fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\u{b}' => out.push_str("<br>"),
+            c => out.push(c),
+        }
     }
     out
 }
 
-fn push_if_fits(out: &mut String, value: &str, reserve: usize) -> bool {
-    if out.len().checked_add(value.len()).and_then(|n| n.checked_add(reserve)).is_none_or(|n| n > MAX_HTML) {
-        return false;
-    }
-    out.push_str(value);
-    true
+fn esc_attr(s: &str) -> String {
+    esc(s).replace('"', "&quot;")
 }
 
-fn push_escaped_bounded(out: &mut String, text: &str, reserve: usize) -> bool {
-    for c in text.chars() {
-        match c {
-            '&' => {
-                if !push_if_fits(out, "&amp;", reserve) {
-                    return false;
-                }
-            }
-            '<' => {
-                if !push_if_fits(out, "&lt;", reserve) {
-                    return false;
-                }
-            }
-            '>' => {
-                if !push_if_fits(out, "&gt;", reserve) {
-                    return false;
-                }
-            }
-            _ => {
-                if out.len().checked_add(c.len_utf8()).and_then(|n| n.checked_add(reserve)).is_none_or(|n| n > MAX_HTML) {
-                    return false;
-                }
-                out.push(c);
-            }
-        }
+/// A picture as PNG bytes: PNG as it is, anything the decoder reads (JPEG, GIF, BMP, TIFF, WebP)
+/// re-encoded; `None` past the size limits or when it can't be read.
+pub fn picture_png(data: &[u8]) -> Option<Vec<u8>> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some(data.to_vec());
     }
-    true
+    let img = image::load_from_memory(data).ok()?;
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 || w > MAX_PNG_SIDE || h > MAX_PNG_SIDE || u64::from(w) * u64::from(h) > MAX_PNG_PIXELS {
+        return None;
+    }
+    let mut out = Vec::new();
+    img.to_rgba8().write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+    Some(out)
 }
 
-fn tags(props: &RunProps) -> (String, String) {
-    let mut open = String::new();
-    let mut close = String::new();
-    if props.bold == Some(true) {
-        open.push_str("<b>");
-        close.insert_str(0, "</b>");
-    }
-    if props.italic == Some(true) {
-        open.push_str("<i>");
-        close.insert_str(0, "</i>");
-    }
-    if props.underline.as_deref().is_some_and(|u| !u.eq_ignore_ascii_case("none")) {
-        open.push_str("<u>");
-        close.insert_str(0, "</u>");
-    }
-    (open, close)
+/// An `<img>` for a picture at `w` × `h` points.
+pub fn img_html(png: &[u8], w: f64, h: f64, alt: &str) -> String {
+    let px = |v: f64| (v * 96.0 / 72.0).round().clamp(1.0, 100_000.0) as u32;
+    format!("<img src=\"data:image/png;base64,{}\" width=\"{}\" height=\"{}\" alt=\"{}\">", base64_encode(png), px(w), px(h), esc_attr(alt))
 }
 
-/// The formatted text of an HTML fragment, or `None` when it has no text.
-///
-/// Understands `<b>`, `<strong>`, `<i>`, `<em>`, `<u>`, `<br>`, paragraphs, and a `style` that
-/// says bold, italic or underline. Other tags are ignored. The result is capped.
-pub fn html_to_body(html: &str) -> Option<TextBody> {
+// ---------------------------------------------------------------------------------------------
+// The DeckCraft payload inside the HTML
+// ---------------------------------------------------------------------------------------------
+
+/// What a DeckCraft copy carries for another DeckCraft window: the session's clipboard.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Wire {
+    mark: String,
+    shapes: Vec<Shape>,
+    placeholders: Vec<Shape>,
+    slides: Vec<Slide>,
+    media: Vec<WireMedia>,
+    text: Option<TextBody>,
+    plain: String,
+    theme: Option<WireTheme>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct WireMedia {
+    item: MediaItem,
+    /// The bytes, base64 (`MediaItem` keeps them out of its JSON).
+    data: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireTheme {
+    colors: deckcraft_color::ColorScheme,
+    color_map: Vec<(String, String)>,
+    fonts: deckcraft_model::theme::FontScheme,
+}
+
+/// The clipboard packed for [`CLIP_ATTR`], or `None` when it is too big to carry.
+pub fn pack(clip: &crate::Clipboard) -> Option<String> {
+    let wire = Wire {
+        mark: clip.mark.clone(),
+        shapes: clip.shapes.clone(),
+        placeholders: clip.placeholders.clone(),
+        slides: clip.slides.clone(),
+        media: clip.media.iter().map(|m| WireMedia { item: m.clone(), data: base64_encode(&m.data) }).collect(),
+        text: clip.text.clone(),
+        plain: clip.plain.clone(),
+        theme: clip.source_theme.as_ref().map(|t| WireTheme { colors: t.colors.clone(), color_map: t.color_map.clone(), fonts: t.fonts.clone() }),
+    };
+    let json = serde_json::to_vec(&wire).ok()?;
+    let packed = miniz_oxide::deflate::compress_to_vec(&json, 6);
+    let b64 = base64_encode(&packed);
+    (b64.len() <= MAX_PAYLOAD).then(|| format!("{WIRE_PREFIX}{b64}"))
+}
+
+/// The DeckCraft copy carried in `html`, if any (another window's or this one's).
+pub fn unpack(html: &str) -> Option<crate::Clipboard> {
+    let at = html.find(CLIP_ATTR)?;
+    let rest = html[at + CLIP_ATTR.len()..].trim_start().strip_prefix('=')?.trim_start();
+    let quote = rest.chars().next().filter(|q| *q == '"' || *q == '\'')?;
+    let rest = &rest[1..];
+    let value = &rest[..rest.find(quote)?];
+    let b64: String = value.trim().strip_prefix(WIRE_PREFIX)?.chars().filter(|c| !c.is_whitespace()).collect();
+    let packed = base64_decode(&b64)?;
+    let json = miniz_oxide::inflate::decompress_to_vec_with_limit(&packed, MAX_UNPACKED).ok()?;
+    let wire: Wire = serde_json::from_slice(&json).ok()?;
+    let mut media = Vec::with_capacity(wire.media.len());
+    for m in wire.media {
+        let mut item = m.item;
+        item.data = Arc::new(base64_decode(&m.data)?);
+        media.push(item);
+    }
+    Some(crate::Clipboard {
+        shapes: wire.shapes,
+        placeholders: wire.placeholders,
+        slides: wire.slides,
+        media,
+        text: wire.text,
+        plain: wire.plain,
+        source_theme: wire.theme.map(|t| crate::SourceTheme { colors: t.colors, color_map: t.color_map, fonts: t.fonts }),
+        pastes: 0,
+        mark: wire.mark,
+    })
+}
+
+/// The whole copied HTML: `inner` (what other programs read) inside the element carrying the
+/// DeckCraft payload, when there is one.
+pub fn wrap(inner: &str, payload: Option<&str>) -> String {
+    match payload {
+        Some(p) => format!("<meta charset=\"utf-8\"><div {CLIP_ATTR}=\"{p}\">{inner}</div>"),
+        None => format!("<meta charset=\"utf-8\">{inner}"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Paste: other programs' HTML
+// ---------------------------------------------------------------------------------------------
+
+/// A picture found in pasted HTML.
+#[derive(Clone, Debug)]
+pub struct PastedPicture {
+    pub data: Arc<Vec<u8>>,
+    /// Display size in points (0: the picture's own).
+    pub w: f64,
+    pub h: f64,
+}
+
+/// What pasted HTML holds, in DeckCraft's terms.
+#[derive(Clone, Debug, Default)]
+pub struct Imported {
+    /// Its text with the formatting, when it has text (tables as tab-separated rows).
+    pub body: Option<TextBody>,
+    /// Its tables, each as rows of cell bodies.
+    pub tables: Vec<Vec<Vec<TextBody>>>,
+    /// Its pictures, in order.
+    pub pictures: Vec<PastedPicture>,
+    /// Pictures it names that could not be read (a web address, a file of another program).
+    pub unread_pictures: usize,
+    /// It has text outside its tables.
+    pub loose: bool,
+}
+
+impl Imported {
+    pub fn is_empty(&self) -> bool {
+        self.body.is_none() && self.pictures.is_empty()
+    }
+}
+
+/// Read pasted HTML. `files` are the paste's picture files: a picture the HTML names by a file or
+/// relative address (Word and PowerPoint on Windows write `file:///…/clip_image001.png`) takes
+/// the next of them, in order.
+pub fn import_html(html: &str, files: &[Vec<u8>]) -> Option<Imported> {
     if html.len() > MAX_HTML {
         return None;
     }
-    let bytes = html.as_bytes();
-    let mut i = 0;
-    let mut bold = 0i32;
-    let mut italic = 0i32;
-    let mut underline = 0i32;
-    let mut stack: Vec<(Cow<'static, str>, i32, i32, i32)> = Vec::new();
-    let mut paragraphs: Vec<Paragraph> = vec![Paragraph::default()];
+    let next = std::cell::Cell::new(0usize);
+    let unread = std::cell::Cell::new(0usize);
+    let loader = |src: &str| -> Option<Arc<Vec<u8>>> {
+        let l = src.trim().to_ascii_lowercase();
+        let remote = l.starts_with("http:") || l.starts_with("https:") || l.starts_with("//") || l.starts_with("blob:") || l.starts_with("cid:");
+        if !remote && let Some(f) = files.get(next.get()) {
+            next.set(next.get() + 1);
+            return Some(Arc::new(f.clone()));
+        }
+        unread.set(unread.get() + 1);
+        None
+    };
+    let flow = craft_html::doc::parse_with(html, &loader);
+    let mut out = Imported { unread_pictures: unread.get(), ..Default::default() };
+    let mut paragraphs = Vec::new();
     let mut runs = 0usize;
-    let mut skip = 0i32;
-    while i < bytes.len() && paragraphs.len() <= MAX_PARAS && runs <= MAX_RUNS {
-        if bytes[i] == b'<' {
-            let end = bytes[i + 1..].iter().position(|c| *c == b'>').map(|n| i + 1 + n).unwrap_or(bytes.len());
-            let raw = &html[i + 1..end];
-            i = (end + 1).min(bytes.len());
-            let token = raw.trim();
-            if token.starts_with('!') || token.starts_with('?') {
-                continue;
-            }
-            let closing = token.starts_with('/');
-            let name_src = token.trim_start_matches('/').trim();
-            let name_end = name_src.find(|c: char| c.is_whitespace() || c == '/' || c == '>').unwrap_or(name_src.len());
-            let name = name_src[..name_end].to_ascii_lowercase();
-            if name == "script" || name == "style" || name == "head" {
-                if closing {
-                    skip = (skip - 1).max(0);
-                } else if !token.ends_with('/') {
-                    skip += 1;
-                }
-                continue;
-            }
-            if skip > 0 {
-                continue;
-            }
-            if closing {
-                let kind = match tag_kind(&name) {
-                    "" => name.as_str(),
-                    kind => kind,
-                };
-                let search_start = stack.len().saturating_sub(64);
-                if let Some(offset) = stack[search_start..].iter().rposition(|e| e.0.as_ref() == kind) {
-                    let pos = search_start + offset;
-                    let (db, di, du) = (stack[pos].1, stack[pos].2, stack[pos].3);
-                    bold -= db;
-                    italic -= di;
-                    underline -= du;
-                    stack.truncate(pos);
-                }
-                if is_block(&name) {
-                    new_para(&mut paragraphs);
-                }
-                continue;
-            }
-            if is_block(&name) {
-                new_para(&mut paragraphs);
-            }
-            if is_break(&name) {
-                new_para(&mut paragraphs);
-                continue;
-            }
-            let (db, di, du) = tag_style(&name, name_src);
-            if db + di + du > 0 {
-                bold += db;
-                italic += di;
-                underline += du;
-                if !token.ends_with('/') && stack.len() < 128 {
-                    let kind = match tag_kind(&name) {
-                        "" => Cow::Owned(name.clone()),
-                        kind => Cow::Borrowed(kind),
-                    };
-                    stack.push((kind, db, di, du));
-                } else {
-                    bold -= db;
-                    italic -= di;
-                    underline -= du;
+    for block in &flow.blocks {
+        match block {
+            FBlock::Para(p) => {
+                if let Some(para) = para_of(p, &mut out.pictures, &mut runs) {
+                    out.loose |= para.runs.iter().any(|r| !r.text.trim().is_empty());
+                    paragraphs.push(para);
                 }
             }
-            continue;
+            FBlock::Table(t) => {
+                let mut rows = Vec::new();
+                for row in &t.rows {
+                    let mut cells = Vec::new();
+                    let mut line = Paragraph::default();
+                    for (ci, cell) in row.iter().enumerate() {
+                        let mut body = Vec::new();
+                        for b in &cell.blocks {
+                            if let FBlock::Para(p) = b
+                                && let Some(para) = para_of(p, &mut out.pictures, &mut runs)
+                            {
+                                body.push(para);
+                            }
+                        }
+                        if ci > 0 {
+                            line.runs.push(Run::new("\t"));
+                        }
+                        for (k, para) in body.iter().enumerate() {
+                            if k > 0 {
+                                line.runs.push(Run { text: String::new(), props: RunProps::default(), kind: RunKind::Break });
+                            }
+                            line.runs.extend(para.runs.iter().cloned());
+                        }
+                        if body.is_empty() {
+                            body.push(Paragraph::default());
+                        }
+                        cells.push(TextBody { paragraphs: body, ..Default::default() });
+                    }
+                    paragraphs.push(line);
+                    rows.push(cells);
+                }
+                out.tables.push(rows);
+            }
         }
-        if skip > 0 {
-            i += 1;
-            continue;
+        if paragraphs.len() >= MAX_PARAS || runs >= MAX_RUNS {
+            break;
         }
-        let end = bytes[i..].iter().position(|c| *c == b'<').map(|n| i + n).unwrap_or(bytes.len());
-        let mut text = decode_text(&html[i..end]);
-        i = end;
-        // A space at the start of a paragraph, or after a space, does not render in HTML.
-        let after_space = paragraphs.last().and_then(|p| p.runs.last()).is_none_or(|r| r.text.ends_with(' '));
-        if after_space {
-            text = text.trim_start_matches(' ').to_string();
-        }
-        if text.is_empty() {
-            continue;
-        }
-        push_run(&mut paragraphs, &mut runs, text, bold > 0, italic > 0, underline > 0);
     }
-    while paragraphs.last().is_some_and(Paragraph::is_empty) && paragraphs.len() > 1 {
+    out.pictures.truncate(MAX_PICTURES);
+    while paragraphs.last().is_some_and(|p: &Paragraph| p.runs.iter().all(|r| r.text.trim().is_empty())) {
         paragraphs.pop();
     }
-    trim_end_space(&mut paragraphs);
-    if paragraphs.iter().all(Paragraph::is_empty) {
+    while paragraphs.first().is_some_and(|p: &Paragraph| p.runs.is_empty()) {
+        paragraphs.remove(0);
+    }
+    if paragraphs.iter().any(|p| p.runs.iter().any(|r| !r.text.trim().is_empty() || matches!(r.kind, RunKind::Break))) {
+        for p in &mut paragraphs {
+            p.normalize();
+        }
+        out.body = Some(TextBody { paragraphs, ..Default::default() });
+    }
+    Some(out)
+}
+
+/// `html`'s text and formatting as a text body, or `None` when it has no text.
+pub fn html_to_body(html: &str) -> Option<TextBody> {
+    import_html(html, &[])?.body
+}
+
+/// A flow paragraph as a DeckCraft paragraph (its pictures go to `pictures`); `None` for a rule.
+fn para_of(p: &Para, pictures: &mut Vec<PastedPicture>, runs: &mut usize) -> Option<Paragraph> {
+    if matches!(p.kind, Kind::Rule) {
         return None;
     }
-    for p in &mut paragraphs {
-        p.normalize();
+    let mut para = Paragraph::default();
+    if let Some(l) = p.list {
+        para.level = l.level.min(8);
+        para.props.bullet = Some(if l.ordered {
+            use craft_wordmodel::section::NumFormat;
+            let scheme = match l.label.map(|lb| lb.format) {
+                Some(NumFormat::LowerLetter) => "alphaLcPeriod",
+                Some(NumFormat::UpperLetter) => "alphaUcPeriod",
+                Some(NumFormat::LowerRoman) => "romanLcPeriod",
+                Some(NumFormat::UpperRoman) => "romanUcPeriod",
+                _ => "arabicPeriod",
+            };
+            Bullet::AutoNum { scheme: scheme.into(), start_at: l.start.max(1) }
+        } else {
+            Bullet::Char { char: "•".into() }
+        });
     }
-    Some(TextBody { paragraphs, ..Default::default() })
-}
-
-fn tag_kind(name: &str) -> &'static str {
-    match name {
-        "b" | "strong" => "b",
-        "i" | "em" => "i",
-        "u" => "u",
-        "span" | "font" => "span",
-        "p" | "div" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "block",
-        _ => "",
-    }
-}
-
-fn is_break(name: &str) -> bool {
-    name == "br" || name == "hr"
-}
-
-fn is_block(name: &str) -> bool {
-    matches!(name, "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote")
-}
-
-fn tag_style(name: &str, src: &str) -> (i32, i32, i32) {
-    let mut bold = i32::from(name == "b" || name == "strong");
-    let mut italic = i32::from(name == "i" || name == "em");
-    let mut underline = i32::from(name == "u");
-    if let Some(style) = attr(src, "style") {
-        let s = style.to_ascii_lowercase();
-        if let Some(on) = weight_bold(&s) {
-            bold = i32::from(on);
+    para.props.align = p.align.map(|a| match a {
+        craft_wordmodel::Align::Left => Align::Left,
+        craft_wordmodel::Align::Center => Align::Center,
+        craft_wordmodel::Align::Right => Align::Right,
+        craft_wordmodel::Align::Justify => Align::Justify,
+        craft_wordmodel::Align::Distribute => Align::Distributed,
+    });
+    let heading = match p.kind {
+        Kind::Title => Some(28.0),
+        Kind::Heading(1) => Some(24.0),
+        Kind::Heading(2) => Some(18.0),
+        Kind::Heading(_) => Some(14.0),
+        _ => None,
+    };
+    let code = matches!(p.kind, Kind::Code);
+    for inline in &p.inlines {
+        if *runs >= MAX_RUNS {
+            break;
         }
-        if s.contains("font-style:italic") || s.contains("font-style: italic") {
-            italic = 1;
-        }
-        if s.contains("text-decoration:underline")
-            || s.contains("text-decoration: underline")
-            || s.contains("text-decoration-line:underline")
-            || s.contains("text-decoration-line: underline")
-        {
-            underline = 1;
-        }
-    }
-    (bold, italic, underline)
-}
-
-/// Whether a `font-weight` in `style` turns bold on (`Some(true)`) or off (`Some(false)`).
-fn weight_bold(style: &str) -> Option<bool> {
-    let at = style.find("font-weight")?;
-    let rest = style[at + "font-weight".len()..].trim_start_matches(|c: char| c == ':' || c.is_whitespace());
-    if rest.starts_with("bold") {
-        return Some(true);
-    }
-    if rest.starts_with("normal") || rest.starts_with("lighter") {
-        return Some(false);
-    }
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    let weight: u32 = digits.parse().ok()?;
-    Some(weight >= 600)
-}
-
-fn attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
-    let lower = tag.to_ascii_lowercase();
-    let at = lower.match_indices(key).find_map(|(at, _)| {
-        let named = lower[..at].ends_with(|c: char| c.is_ascii_whitespace());
-        let eq = tag.get(at + key.len()..)?.trim_start().starts_with('=');
-        (named && eq).then_some(at)
-    })?;
-    let after = tag.get(at + key.len()..)?.trim_start();
-    let after = after.strip_prefix('=')?.trim_start();
-    let quote = after.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-    let rest = after.get(quote.len_utf8()..)?;
-    let end = rest.find(quote)?;
-    rest.get(..end)
-}
-
-fn new_para(paragraphs: &mut Vec<Paragraph>) {
-    if paragraphs.len() >= MAX_PARAS {
-        return;
-    }
-    if paragraphs.last().is_some_and(|p| !p.is_empty()) {
-        trim_end_space(paragraphs);
-        paragraphs.push(Paragraph::default());
-    }
-}
-
-/// Whitespace at the end of a paragraph does not render in HTML.
-fn trim_end_space(paragraphs: &mut [Paragraph]) {
-    if let Some(run) = paragraphs.last_mut().and_then(|p| p.runs.last_mut()) {
-        let len = run.text.trim_end_matches(' ').len();
-        run.text.truncate(len);
-    }
-}
-
-fn push_run(paragraphs: &mut [Paragraph], runs: &mut usize, text: String, bold: bool, italic: bool, underline: bool) {
-    if *runs >= MAX_RUNS {
-        return;
-    }
-    let Some(p) = paragraphs.last_mut() else { return };
-    let mut props = RunProps::default();
-    if bold {
-        props.bold = Some(true);
-    }
-    if italic {
-        props.italic = Some(true);
-    }
-    if underline {
-        props.underline = Some("sng".into());
-    }
-    p.runs.push(Run::with(text, props));
-    *runs += 1;
-}
-
-/// Text with each run of HTML whitespace (spaces, tabs, line breaks) collapsed to one space.
-fn collapse_space(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut space = false;
-    for c in s.chars() {
-        if matches!(c, ' ' | '\t' | '\n' | '\r') {
-            if !space {
-                out.push(' ');
+        match inline {
+            Inline::Text(t, f) => {
+                let mut props = run_props(f);
+                if let Some(size) = heading {
+                    props.bold.get_or_insert(true);
+                    props.size.get_or_insert(size);
+                }
+                if code {
+                    props.font.get_or_insert_with(|| "Courier New".into());
+                }
+                for (k, piece) in t.split(['\n', '\u{b}']).enumerate() {
+                    if k > 0 {
+                        para.runs.push(Run { text: String::new(), props: props.clone(), kind: RunKind::Break });
+                    }
+                    let piece = piece.replace('\u{a0}', " ");
+                    if !piece.is_empty() {
+                        para.runs.push(Run::with(piece, props.clone()));
+                        *runs += 1;
+                    }
+                }
             }
-            space = true;
-        } else {
-            out.push(c);
-            space = false;
+            Inline::Image(img) => {
+                if pictures.len() < MAX_PICTURES {
+                    pictures.push(PastedPicture { data: img.data.clone(), w: f64::from(img.w), h: f64::from(img.h) });
+                }
+            }
+            Inline::Equation { linear, .. } => para.runs.push(Run::new(linear)),
+            Inline::Ruby { base, fmt, .. } => para.runs.push(Run::with(base.clone(), run_props(fmt))),
+            Inline::Field { result, fmt, .. } => para.runs.push(Run::with(result.clone(), run_props(fmt))),
+            Inline::Control { text, fmt, .. } => para.runs.push(Run::with(text.clone(), run_props(fmt))),
+            _ => {}
         }
     }
-    out
+    Some(para)
 }
 
-fn decode_text(raw: &str) -> String {
-    let mut out = String::new();
-    let mut rest = raw;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&collapse_space(&rest[..at]));
-        rest = &rest[at..];
-        let mut search_window = rest.len().min(32);
-        while !rest.is_char_boundary(search_window) {
-            search_window -= 1;
-        }
-        let Some(end) = rest[..search_window].find(';') else {
-            out.push('&');
-            rest = &rest[1..];
-            continue;
-        };
-        let entity = &rest[1..end];
-        let decoded = match entity {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "nbsp" => Some('\u{a0}'),
-            _ => entity.strip_prefix('#').and_then(numeric_char),
-        };
-        if let Some(c) = decoded {
-            out.push(c);
-            rest = &rest[end + 1..];
-        } else {
-            // Not a well-formed entity (e.g. a bare "R&D"): keep the '&' as typed.
-            out.push('&');
-            rest = &rest[1..];
+/// A flow run's formatting as DeckCraft run properties. What the source leaves unsaid stays unset,
+/// so it takes the look of the place it lands in.
+fn run_props(f: &Fmt) -> RunProps {
+    let mut p = RunProps::default();
+    if f.bold {
+        p.bold = Some(true);
+    }
+    if f.italic {
+        p.italic = Some(true);
+    }
+    if f.underline {
+        p.underline = Some("sng".into());
+    }
+    if f.strike {
+        p.strike = Some(Strike::Single);
+    }
+    if f.sup {
+        p.baseline = Some(0.3);
+    } else if f.sub {
+        p.baseline = Some(-0.25);
+    }
+    if let Some(s) = f.size.filter(|s| s.is_finite() && *s >= 1.0) {
+        p.size = Some(f64::from(s.min(4000.0)));
+    }
+    if let Some(font) = f.font.as_deref() {
+        let face = font.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']).trim();
+        if !face.is_empty() && !matches!(face.to_ascii_lowercase().as_str(), "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "inherit")
+        {
+            p.font = Some(face.chars().take(64).collect());
         }
     }
-    if !rest.is_empty() && !rest.starts_with('&') {
-        out.push_str(&collapse_space(rest));
+    // A fixed-width face (the importer marks it as code, keeping the paragraph's own face in
+    // `font`): Courier New, unless the face named is fixed-width itself.
+    let fixed = |n: &str| ["mono", "courier", "consolas", "menlo", "code"].iter().any(|k| n.to_ascii_lowercase().contains(k));
+    if f.code && !p.font.as_deref().is_some_and(fixed) {
+        p.font = Some("Courier New".into());
     }
-    out
+    if let Some(c) = &f.color {
+        p.fill = Some(Fill::Solid { color: ColorRef::rgb(deckcraft_color::Rgba::rgb(c.0, c.1, c.2)) });
+    }
+    if let Some(c) = &f.background {
+        p.highlight = Some(ColorRef::rgb(deckcraft_color::Rgba::rgb(c.0, c.1, c.2)));
+    }
+    if let Some(url) = f.link.as_deref().filter(|u| !u.trim().is_empty() && !u.starts_with('#')) {
+        p.link = Some(Hyperlink {
+            action: Action::Url { url: url.chars().take(2048).collect() },
+            tooltip: String::new(),
+            highlight_click: false,
+            sound: None,
+            stop_sound: false,
+            zoom_return: None,
+        });
+    }
+    p
 }
 
-fn numeric_char(digits: &str) -> Option<char> {
-    let hex = digits.strip_prefix('x').or_else(|| digits.strip_prefix('X'));
-    // `parse` and `from_str_radix` accept a leading '+', which is not a valid reference.
-    let (body, radix) = hex.map_or((digits, 10), |h| (h, 16));
-    if body.is_empty() || !body.chars().all(|c| c.is_digit(radix)) {
-        return None;
-    }
-    let n = u32::from_str_radix(body, radix).ok()?;
-    char::from_u32(n).filter(|c| !c.is_control() || matches!(*c, '\n' | '\t'))
-}
-
-/// Do the HTML's words and the paste's plain text say the same thing?
+/// Whether the HTML's words and the paste's plain text say the same thing. List labels, bullets,
+/// spacing and punctuation are left out of the comparison: programs write them differently in the
+/// plain text (ONLYOFFICE's U+F0B7 and a tab, Word's `1.`).
 pub fn same_words(html_plain: &str, pasted: &str) -> bool {
-    let a = fold(html_plain);
-    let b = fold(pasted);
-    a == b
+    let fold = |s: &str| -> String {
+        let mut out = String::new();
+        for line in s.lines() {
+            out.extend(strip_label(line).chars().filter(|c| c.is_alphanumeric()));
+        }
+        out
+    };
+    fold(html_plain) == fold(pasted)
 }
 
-fn fold(s: &str) -> String {
-    s.replace("\r\n", "\n").replace('\r', "\n").replace('\u{00a0}', " ").trim_matches(['\n', ' ', '\t']).to_string()
+/// A line without a leading list label (`•`, `-`, `1.`, `a)`, `iv.`).
+fn strip_label(line: &str) -> &str {
+    let t = line.trim_start();
+    let mut chars = t.char_indices();
+    match chars.next() {
+        Some((_, c)) if "•·▪◦o\u{f0b7}\u{f0a7}\u{f076}§-*–—".contains(c) => {
+            let rest = &t[c.len_utf8()..];
+            if rest.starts_with([' ', '\t']) {
+                return rest;
+            }
+            t
+        }
+        Some(_) => {
+            let end = t.find(['.', ')']).filter(|&e| e > 0 && e <= 4);
+            match end {
+                Some(e) if t[..e].chars().all(|c| c.is_ascii_alphanumeric()) && t[e + 1..].starts_with([' ', '\t']) => &t[e + 1..],
+                _ => t,
+            }
+        }
+        None => t,
+    }
+}
+
+/// Whether `kind` can be shared while editing live (see deckcraft-live's net): plain shapes,
+/// groups and connectors.
+pub fn shareable_kind(kind: &ShapeKind) -> bool {
+    matches!(kind, ShapeKind::Shape | ShapeKind::Group { .. } | ShapeKind::Connector { .. })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn style_on_other_tags_ends_at_their_close() {
-        type Prop = fn(&RunProps) -> bool;
-        let cases: [(&str, &str, Prop); 3] = [
-            ("a", "font-weight:bold", |p| p.bold == Some(true)),
-            ("td", "font-style:italic", |p| p.italic == Some(true)),
-            ("mark", "text-decoration:underline", |p| p.underline.is_some()),
-        ];
-        for (tag, style, prop) in cases {
-            let body = html_to_body(&format!("<p><{tag} style=\"{style}\">link</{tag}> plain</p>")).unwrap();
-            let runs = &body.paragraphs[0].runs;
-            assert_eq!(runs.len(), 2, "{tag}");
-            assert!(prop(&runs[0].props), "{tag}");
-            assert_eq!(runs[0].text, "link");
-            assert_eq!(runs[1].text, " plain");
-            assert!(runs[1].props.bold.is_none() && runs[1].props.italic.is_none() && runs[1].props.underline.is_none(), "{tag}");
-        }
-    }
-
-    #[test]
-    fn text_before_opening_block_tag_is_separate_paragraph() {
-        for tag in ["div", "p", "li", "h1"] {
-            let body = html_to_body(&format!("Hello<{tag}>world</{tag}>")).unwrap();
-            let texts: Vec<String> = body.paragraphs.iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect()).collect();
-            assert_eq!(texts, ["Hello", "world"], "{tag}");
-        }
-    }
-
-    #[test]
-    fn multibyte_after_ampersand_is_kept() {
-        let text = "é".repeat(20);
-        assert_eq!(decode_text(&format!("R&D {text}")), format!("R&D {text}"));
-        let cjk = "漢".repeat(20);
-        assert_eq!(decode_text(&format!("&{cjk}")), format!("&{cjk}"));
-    }
-
-    #[test]
-    fn signed_numeric_entities_are_kept_as_typed() {
-        assert_eq!(decode_text("a&#+65;b"), "a&#+65;b");
-        assert_eq!(decode_text("a&#x+41;b"), "a&#x+41;b");
-        assert_eq!(decode_text("a&#65;b&#x41;"), "aAbA");
-    }
-
-    #[test]
-    fn numeric_tab_entity_decodes_to_tab() {
-        assert_eq!(decode_text("a&#9;b"), "a\tb");
-        assert_eq!(decode_text("a&#x9;b"), "a\tb");
-    }
-
-    #[test]
-    fn google_docs_normal_weight_wrapper_is_not_bold() {
-        let html = "<meta charset=\"utf-8\"><b style=\"font-weight:normal;\" id=\"docs-internal-guid-1\"><span style=\"font-weight:400\">plain words</span></b>";
-        let body = html_to_body(html).unwrap();
-        assert_eq!(body.text(), "plain words");
-        assert_eq!(body.paragraphs[0].runs[0].props.bold, None);
-        let light = html_to_body("<b style=\"font-weight:300\">thin</b>").unwrap();
-        assert_eq!(light.paragraphs[0].runs[0].props.bold, None);
-        let plain = html_to_body("<b>strong</b>").unwrap();
-        assert_eq!(plain.paragraphs[0].runs[0].props.bold, Some(true));
-        let heavy = html_to_body("<span style=\"font-weight:700\">heavy</span>").unwrap();
-        assert_eq!(heavy.paragraphs[0].runs[0].props.bold, Some(true));
-    }
-
-    #[test]
-    fn style_attribute_is_found_after_attributes_containing_style() {
-        for tag in [
-            "<span class=\"style1\" style=\"font-weight:bold\">x</span>",
-            "<span data-style=\"x\" style=\"font-weight:bold\">x</span>",
-            "<span class=\"mystyle\" style=\"font-weight:bold\">x</span>",
-        ] {
-            let body = html_to_body(tag).unwrap();
-            assert_eq!(body.paragraphs[0].runs[0].props.bold, Some(true), "{tag}");
-        }
-        let none = html_to_body("<span class=\"style\">x</span>").unwrap();
-        assert_eq!(none.paragraphs[0].runs[0].props.bold, None);
-    }
-
-    #[test]
-    fn bold_italic_and_underline_round_trip() {
-        let mut body = TextBody::from_text("Hi there");
-        body.paragraphs[0].runs = vec![
-            Run::with("Hi", RunProps { bold: Some(true), ..Default::default() }),
-            Run::new(" "),
-            Run::with("there", RunProps { italic: Some(true), underline: Some("sng".into()), ..Default::default() }),
-        ];
-        let html = body_to_html(&body);
-        assert!(html.contains("<b>Hi</b>"), "{html}");
-        assert!(html.contains("<i><u>there</u></i>") || html.contains("<u><i>there</i></u>"), "{html}");
-        let back = html_to_body(&html).unwrap();
-        assert_eq!(back.text(), "Hi there");
-        assert_eq!(back.paragraphs[0].runs[0].props.bold, Some(true));
-        let last = back.paragraphs[0].runs.last().unwrap();
-        assert_eq!(last.props.italic, Some(true));
-        assert!(last.props.underline.is_some());
-    }
-
-    #[test]
-    fn oversized_escaped_rich_text_puts_no_html_on_the_clipboard() {
-        let mut body = TextBody::from_text(&"&<🦀".repeat(100_000));
-        body.paragraphs[0].runs[0].props.bold = Some(true);
-        body.paragraphs.push(Paragraph::new("later paragraph"));
-
-        // Neither the formatted nor the plain HTML fits, and a truncated prefix would lose text.
-        assert!(body_to_html(&body).is_empty());
-    }
-
-    #[test]
-    fn bare_ampersand_keeps_text_up_to_next_semicolon() {
-        let text = |html: &str| html_to_body(html).unwrap().text();
-        assert_eq!(text("<p>R&D costs; up</p>"), "R&D costs; up");
-        assert_eq!(text("<p>AT&T; Q&A</p>"), "AT&T; Q&A");
-        assert_eq!(text("<p>A &amp; B &#38; C &#x26; D</p>"), "A & B & C & D");
-
-        // Verify many bare ampersands do not cause quadratic scan freeze
-        let hostile = format!("<p>{}</p>", "&".repeat(2000));
-        assert_eq!(text(&hostile), "&".repeat(2000));
-    }
-
-    #[test]
-    fn pages_style_and_escapes() {
-        let html = "<html><head><style>p{}</style></head><body><p><span style=\"font-weight: bold\">A &amp; B</span></p><p><span style=\"font-style: italic\">C</span></p></body></html>";
-        let body = html_to_body(html).unwrap();
-        assert_eq!(body.text(), "A & B\nC");
-        assert_eq!(body.paragraphs[0].runs[0].props.bold, Some(true));
-        assert_eq!(body.paragraphs[1].runs[0].props.italic, Some(true));
-        assert!(same_words(&body.text(), "A & B\nC"));
-        assert!(!same_words(&body.text(), "other"));
-    }
-
-    #[test]
-    fn a_newline_in_html_text_is_a_space() {
-        assert_eq!(decode_text("Hello\nworld"), "Hello world");
-        let body = html_to_body("<p>Hello\r\n  world</p>").unwrap();
-        assert_eq!(body.text(), "Hello world");
-        let body = html_to_body("<p>\n<b>Hello</b>\n<i>world</i>\n</p>\n<p>next</p>").unwrap();
-        assert_eq!(body.text(), "Hello world\nnext");
-        assert!(same_words(&body.text(), "Hello world\nnext"));
-        assert_eq!(body.paragraphs[0].runs[0].props.bold, Some(true));
-        assert_eq!(body.paragraphs[0].runs.last().unwrap().props.italic, Some(true));
-    }
-
-    #[test]
-    fn a_huge_fragment_is_refused() {
-        let html = "x".repeat(MAX_HTML + 1);
-        assert!(html_to_body(&html).is_none());
-    }
-}
+#[path = "richclip_tests.rs"]
+mod tests;

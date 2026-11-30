@@ -90,6 +90,8 @@ impl SlideApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_copy: None,
+            web_paste: None,
+            web_keys: cfg!(target_arch = "wasm32"),
             capture: capture::Capture::default(),
             styled: false,
             restyle: true,
@@ -393,8 +395,8 @@ impl SlideApp {
         for url in std::mem::take(&mut self.pending_urls) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }
-        if let Some(t) = self.pending_copy.take() {
-            ctx.copy_text(t);
+        if let Some((text, html, png)) = self.pending_copy.take() {
+            self.put_on_clipboard(&ctx, &text, &html, png.as_deref());
         }
         self.drain_requests();
         doc_window::show(self, &ctx);

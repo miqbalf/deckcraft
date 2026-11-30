@@ -2,6 +2,10 @@
 use super::updates_ui;
 use super::{SlideApp, UI_COMMANDS, Value, ViewMode, backstage, dialogs, doc_window, json, media, qat, theme};
 
+/// Said after the window's Paste in a browser, which pastes this window's copy: `{key}` is the
+/// paste key, which also pastes other programs' copies with their formatting.
+pub const PASTE_KEY_HINT: &str = "Pasted from this window. To paste from other programs with the formatting, press {key}.";
+
 fn grid_options_touched(p: &Value) -> bool {
     ["spacing", "snap", "smartGuides", "gridlines", "guides"].iter().any(|k| p.get(*k).is_some())
 }
@@ -46,7 +50,19 @@ impl SlideApp {
             // put the text on the system clipboard, as Ctrl+C and Ctrl+X do (#431).
             Ok(v) if matches!(id, "edit.copy" | "edit.cut") => {
                 if let Some(t) = v.get("text").and_then(Value::as_str) {
-                    self.pending_copy = Some(t.to_string());
+                    let html = v.get("html").and_then(Value::as_str).unwrap_or("").to_string();
+                    let png = v.get("png").and_then(Value::as_str).and_then(deckcraft_engine::cmd::base64_decode);
+                    self.pending_copy = Some((t.to_string(), html, png));
+                }
+            }
+            Ok(v) if matches!(id, "edit.paste" | "edit.pasteSpecial") => {
+                if let Some(n) = v.get("notice").and_then(Value::as_str) {
+                    self.set_status(crate::live::tr(n).to_string());
+                }
+                // The window's Paste reads no other program's clipboard in a browser (that
+                // would ask for permission): Ctrl+V does, with the formatting.
+                if self.web_keys && v.get("notice").is_none() {
+                    self.set_status(crate::live::tr(PASTE_KEY_HINT).replace("{key}", if self.session.mac_keys { "⌘V" } else { "Ctrl+V" }));
                 }
             }
             Ok(_) => {}

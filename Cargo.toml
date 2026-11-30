@@ -95,6 +95,13 @@ craft-ui = { git = "https://github.com/miqbalf/craft-libs", rev = "0434267cbc037
 # Share (Nextcloud sharing or "No Nextcloud connected"): the miqbalf fork's feat/share-hook, std
 # and serde only.
 craft-share = { git = "https://github.com/miqbalf/craft-libs", rev = "0434267cbc03705d1a4a22986bfc533ae92b812b", version = "0.1.0" }
+# The clipboard's HTML importer (W8, CP-W0 requirements): Word, Google Docs, ONLYOFFICE and
+# LibreOffice markup into the flow model. From the miqbalf fork's feat/html-clipboard-paste-fork
+# (the CP-W0 fixtures plus craft-html's clipboard fixes) until it merges upstream; craft-flow and
+# craft-wordmodel are at the same rev, as craft-html shares their types.
+craft-html = { git = "https://github.com/miqbalf/craft-libs", rev = "7e292c1780ab8796c24cb78310f9aeb033c99b11", version = "=0.1.0", features = ["flow"] }
+craft-flow = { git = "https://github.com/miqbalf/craft-libs", rev = "7e292c1780ab8796c24cb78310f9aeb033c99b11", version = "=0.1.0" }
+craft-wordmodel = { git = "https://github.com/miqbalf/craft-libs", rev = "7e292c1780ab8796c24cb78310f9aeb033c99b11", version = "=0.1.0" }
 i_overlay = "9"
 quick-xml = "0.41"
 zip = { version = "3", default-features = false, features = ["deflate"] }

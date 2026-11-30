@@ -58,21 +58,34 @@ fn visible_text(html: &str) -> String {
 }
 
 impl SlideApp {
-    /// Offer the copy or cut on the system clipboard.
+    /// Offer the copy or cut on the system clipboard (Ctrl+C, Ctrl+X).
     ///
-    /// Slides go out as plain text. Text goes out as HTML plus the same plain words, so a paste
-    /// back into DeckCraft still uses the internal clipboard. A textless shape leaves the
-    /// invisible [`OBJECTS_MARKER`] rather than a picture: with only an image on the clipboard
-    /// egui-winit drops Ctrl+V, and the shortcut could no longer paste the shape here (#182).
+    /// The copy goes out as HTML (the formatting, pictures as PNG, and DeckCraft's own copy of the
+    /// shapes or slides inside it, for another DeckCraft window) plus its text, and a lone picture
+    /// also as PNG where the host can write one. A copy without text leaves the invisible
+    /// [`OBJECTS_MARKER`] as its text: with only a picture on the clipboard egui-winit drops
+    /// Ctrl+V, and the shortcut could no longer paste the shape here (#182).
     pub(super) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
         let cmd = if cut { "edit.cut" } else { "edit.copy" };
         let Ok(v) = self.run_engine(cmd, &json!({})) else { return };
         let text = v.get("text").and_then(Value::as_str).unwrap_or("").to_string();
         let html = v.get("html").and_then(Value::as_str).unwrap_or("").to_string();
-        if self.session.clipboard.slides.is_empty() && !html.is_empty() && self.services.clipboard_set_html.as_mut().is_some_and(|f| f(&html, &text))
+        let png = v.get("png").and_then(Value::as_str).and_then(deckcraft_engine::cmd::base64_decode);
+        self.put_on_clipboard(ctx, &text, &html, png.as_deref());
+    }
+
+    /// Put a copy's text, HTML and picture on the system clipboard, as the host can.
+    pub(super) fn put_on_clipboard(&mut self, ctx: &egui::Context, text: &str, html: &str, png: Option<&[u8]>) {
+        let text = system_clipboard_text(text);
+        if (!html.is_empty() || png.is_some())
+            && let Some(f) = self.services.clipboard_set_rich.as_mut()
+            && f(&text, html, png)
         {
             return;
         }
-        ctx.copy_text(system_clipboard_text(&text));
+        if !html.is_empty() && self.services.clipboard_set_html.as_mut().is_some_and(|f| f(html, &text)) {
+            return;
+        }
+        ctx.copy_text(text);
     }
 }

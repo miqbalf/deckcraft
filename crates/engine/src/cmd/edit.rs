@@ -17,14 +17,14 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, undo),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Y"), "{}", can_redo, redo),
-        cmd!("edit.cut", "Cut", ["Home", "Clipboard"], Some("Cmd+X"), "{scope?: slides} → {text, html?}", has_doc, cut),
-        cmd!(noundo "edit.copy", "Copy", ["Home", "Clipboard"], Some("Cmd+C"), "{scope?: slides} → {text, html?}", has_doc, copy),
+        cmd!("edit.cut", "Cut", ["Home", "Clipboard"], Some("Cmd+X"), "{scope?: slides} → {text, html, png?}", has_doc, cut),
+        cmd!(noundo "edit.copy", "Copy", ["Home", "Clipboard"], Some("Cmd+C"), "{scope?: slides} → {text, html, png?}", has_doc, copy),
         cmd!(
             "edit.paste",
             "Paste",
             ["Home", "Clipboard"],
             Some("Cmd+V"),
-            "{text?: plain text to paste, html?: rich text from another app, scope?: slides}",
+            "{text?: plain text to paste, html?: the clipboard's HTML (another app's, or a DeckCraft copy), pictures?: [base64] the paste's picture files, shareable?: leave out what live editing can't share} → {notice?}",
             has_doc,
             paste
         ),
@@ -200,25 +200,121 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     // A caret copies nothing; the previous clipboard must not leak into this answer.
     let caret = copying_caret(s);
     let t = copy_inner(s, p)?;
-    let html = if caret { String::new() } else { copied_html(s) };
-    Ok(json!({"text": t, "html": html}))
+    if caret {
+        return Ok(json!({"text": t, "html": ""}));
+    }
+    Ok(copied(s, t))
 }
 
-/// HTML for what was just copied, when it is text (a selection, or the text on the copied shapes).
-fn copied_html(s: &Session) -> String {
-    if let Some(body) = &s.clipboard.text {
-        return richclip::body_to_html(body);
+/// The answer of a copy or cut: its text, its HTML for other programs (with this copy inside it
+/// for other DeckCraft windows) and, for a lone picture, the picture as PNG.
+fn copied(s: &mut Session, text: String) -> Value {
+    s.clipboard.mark = new_mark();
+    let (html, png) = copied_html(s);
+    let mut v = json!({"text": text, "html": html});
+    if let Some(png) = png {
+        v["png"] = json!(base64_encode(&png));
     }
-    let mut paragraphs = Vec::new();
-    for sh in &s.clipboard.shapes {
-        if let Some(t) = &sh.text {
-            paragraphs.extend(t.paragraphs.clone());
+    v
+}
+
+/// A fresh mark for a copy: unique in this process, and unlikely in another.
+fn new_mark() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COPIES: AtomicU64 = AtomicU64::new(0);
+    let n = COPIES.fetch_add(1, Ordering::Relaxed);
+    format!("{:x}-{n:x}", now_nanos())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now_nanos() -> u128 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    t ^ (u128::from(std::process::id()) << 96)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn now_nanos() -> u128 {
+    (js_sys::Date::now() * 1e6) as u128 ^ (js_sys::Math::random() * 1e15) as u128
+}
+
+/// HTML for what was just copied, and the picture as PNG when the copy is one picture.
+fn copied_html(s: &Session) -> (String, Option<Vec<u8>>) {
+    let Ok(st) = s.doc() else { return (String::new(), None) };
+    let clip = &s.clipboard;
+    let ctx = super::text::ctx_for(&st.doc, &st.selection);
+    let mut inner = String::new();
+    let mut png = None;
+    if let Some(body) = &clip.text {
+        // Selected text: its look as it shows in its shape.
+        let shape = st.selection.text.as_ref().filter(|t| !t.notes && t.cell.is_none()).and_then(|t| st.shape(t.shape));
+        let body = match (&ctx, shape) {
+            (Some(ctx), Some(sh)) => richclip::resolved(ctx, sh, body),
+            _ => body.clone(),
+        };
+        inner = richclip::body_to_html(&body);
+    } else if !clip.slides.is_empty() {
+        for sl in &clip.slides {
+            let ctx = deckcraft_model::resolve::Ctx::for_slide(&st.doc, sl);
+            shapes_html(ctx.as_ref(), &sl.shapes, &clip.media, &mut inner, 0);
+        }
+    } else {
+        shapes_html(ctx.as_ref(), &clip.shapes, &clip.media, &mut inner, 0);
+        if let [one] = clip.shapes.as_slice()
+            && let deckcraft_model::ShapeKind::Picture { fill } = &one.kind
+        {
+            png = clip.media.iter().find(|m| m.id == fill.media).and_then(|m| richclip::picture_png(&m.data));
         }
     }
-    if paragraphs.is_empty() {
-        return String::new();
+    let payload = richclip::pack(clip);
+    if inner.is_empty() && payload.is_none() {
+        return (String::new(), png);
     }
-    richclip::body_to_html(&TextBody { paragraphs, ..Default::default() })
+    (richclip::wrap(&inner, payload.as_deref()), png)
+}
+
+/// HTML for copied shapes: their text, pictures (PNG) and tables, groups opened.
+fn shapes_html(ctx: Option<&deckcraft_model::resolve::Ctx>, shapes: &[Shape], media: &[deckcraft_model::MediaItem], out: &mut String, depth: usize) {
+    if depth > 64 || out.len() > richclip::MAX_HTML {
+        return;
+    }
+    for sh in shapes {
+        match &sh.kind {
+            deckcraft_model::ShapeKind::Picture { fill } => {
+                if let Some(png) = media.iter().find(|m| m.id == fill.media).and_then(|m| richclip::picture_png(&m.data)) {
+                    let (w, h) = sh.xfrm.map(|x| (x.w, x.h)).unwrap_or((0.0, 0.0));
+                    out.push_str(&format!("<p style=\"margin:0\">{}</p>", richclip::img_html(&png, w, h, &sh.name)));
+                }
+            }
+            deckcraft_model::ShapeKind::Group { children, .. } => shapes_html(ctx, children, media, out, depth + 1),
+            deckcraft_model::ShapeKind::Table(t) => {
+                out.push_str("<table style=\"border-collapse:collapse\">");
+                for row in &t.rows {
+                    out.push_str("<tr>");
+                    for cell in &row.cells {
+                        if cell.h_merge || cell.v_merge {
+                            continue;
+                        }
+                        let span = if cell.grid_span > 1 { format!(" colspan=\"{}\"", cell.grid_span) } else { String::new() };
+                        out.push_str(&format!("<td{span} style=\"border:1px solid #808080;padding:4px;vertical-align:top\">"));
+                        out.push_str(&richclip::body_to_html(&cell.text));
+                        out.push_str("</td>");
+                    }
+                    out.push_str("</tr>");
+                }
+                out.push_str("</table>");
+            }
+            _ => {}
+        }
+        if let Some(t) = &sh.text
+            && !t.text().trim().is_empty()
+        {
+            let body = match ctx {
+                Some(ctx) => richclip::resolved(ctx, sh, t),
+                None => t.clone(),
+            };
+            out.push_str(&richclip::body_to_html(&body));
+        }
+    }
 }
 
 fn cut(s: &mut Session, p: &Value) -> Result<Value> {
@@ -228,9 +324,9 @@ fn cut(s: &mut Session, p: &Value) -> Result<Value> {
         // Nothing is selected, so there is nothing to cut; `delete` would remove the next character.
         return Ok(json!({"text": t, "html": ""}));
     }
-    let html = copied_html(s);
+    let v = copied(s, t);
     delete(s, p)?;
-    Ok(json!({"text": t, "html": html}))
+    Ok(v)
 }
 
 /// Give pasted shapes fresh ids (groups included) and return the old-to-new map. Connector ends
@@ -328,19 +424,293 @@ fn bring_media(cmd: &str, doc: &mut deckcraft_model::Presentation, media: &[deck
 }
 
 fn paste(s: &mut Session, p: &Value) -> Result<Value> {
-    // External plain text (from the system clipboard) wins when given and differs from ours.
-    // HTML from Pages or Keynote keeps bold, italic and underline when it says the same words.
-    if let Some(t) = str_param(p, "text")
-        && t != s.clipboard.plain
+    let shareable = super::bool_param(p, "shareable").unwrap_or(false);
+    let html = str_param(p, "html").filter(|h| !h.trim().is_empty());
+    let files: Vec<Vec<u8>> = p
+        .get("pictures")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).filter_map(super::base64_decode).take(richclip::MAX_PICTURES).collect())
+        .unwrap_or_default();
+    // DeckCraft's own copy, from this window or another: pasted whole. Another copy replaces the
+    // clipboard; this one keeps counting its pastes (each lands further down and right).
+    if let Some(h) = html
+        && let Some(clip) = richclip::unpack(h)
     {
-        if let Some(html) = str_param(p, "html")
-            && let Some(body) = richclip::html_to_body(html)
-            && richclip::same_words(&body.text(), t)
-        {
-            return paste_external_body(s, &body);
+        if clip.mark.is_empty() || clip.mark != s.clipboard.mark {
+            s.clipboard = clip;
         }
-        return paste_plain(s, t);
+        return paste_own(s, shareable);
     }
+    let text = str_param(p, "text").filter(|t| !t.is_empty());
+    // External text (from the system clipboard) wins when it differs from ours; HTML or picture
+    // files without text are external too.
+    let external = match text {
+        Some(t) => t != s.clipboard.plain,
+        None => html.is_some() || !files.is_empty(),
+    };
+    if !external {
+        return paste_own(s, shareable);
+    }
+    let t = text.unwrap_or("");
+    let mut im = html.and_then(|h| richclip::import_html(h, &files)).unwrap_or_default();
+    let words_agree = im.body.as_ref().is_some_and(|b| t.trim().is_empty() || richclip::same_words(&b.text(), t));
+    if !words_agree {
+        // HTML that says something else than the text (stale, or a picture's address): the text,
+        // plus the pictures the paste brought.
+        let only_names_picture = im.body.is_none() && (t.trim().is_empty() || names_a_picture(t));
+        let picture_only = only_names_picture && !(im.pictures.is_empty() && files.is_empty());
+        im.body = (!picture_only && !t.trim().is_empty()).then(|| TextBody::from_text(t));
+        im.tables.clear();
+        im.loose = true;
+        if im.pictures.is_empty() {
+            im.pictures = files.iter().map(|f| richclip::PastedPicture { data: Arc::new(f.clone()), w: 0.0, h: 0.0 }).collect();
+        }
+        if im.body.is_some() && html.is_none() {
+            // Plain text: typed in with the formatting at the caret.
+            let pictures = std::mem::take(&mut im.pictures);
+            let r = paste_plain(s, t)?;
+            return paste_pictures_after(s, r, &pictures, shareable);
+        }
+    }
+    paste_imported(s, im, shareable)
+}
+
+/// Whether pasted text only names a picture: its web or file address (a browser's Copy Image).
+fn names_a_picture(t: &str) -> bool {
+    let first = t.trim();
+    let l = first.to_ascii_lowercase();
+    ["http://", "https://", "file://", "data:image/"].iter().any(|p| l.starts_with(p)) && !first.contains(char::is_whitespace)
+}
+
+/// What a paste left out, and why.
+#[derive(Default)]
+struct Dropped {
+    pictures: usize,
+    media: usize,
+    tables: usize,
+    charts: usize,
+    other: usize,
+}
+
+/// Said when pictures can't go where the text is pasted.
+pub const PICTURES_IN_TEXT: &str =
+    "The pictures in the paste were left out: pictures can't go inside text. Click the slide outside the text and paste again.";
+/// Said when a live paste leaves out what the room doesn't share yet: `{items}`.
+pub const LIVE_LEFT_OUT: &str = "Pasted without {items}: they can't be added while editing live yet.";
+/// The parts [`LIVE_LEFT_OUT`] names.
+pub const LIVE_LEFT_OUT_ITEMS: &[&str] = &["the pictures", "the video and audio", "the tables", "the charts", "other objects"];
+/// Said when a live paste brings tables as text.
+pub const LIVE_TABLES_AS_TEXT: &str = "Tables were pasted as text: tables can't be added while editing live yet.";
+
+impl Dropped {
+    fn items(&self) -> String {
+        let mut v = Vec::new();
+        for (n, what) in [
+            (self.pictures, "the pictures"),
+            (self.media, "the video and audio"),
+            (self.tables, "the tables"),
+            (self.charts, "the charts"),
+            (self.other, "other objects"),
+        ] {
+            if n > 0 {
+                v.push(what);
+            }
+        }
+        v.join(", ")
+    }
+
+    /// The notice for a live paste, if anything was left out.
+    fn live_notice(&self) -> Option<String> {
+        let items = self.items();
+        (!items.is_empty()).then(|| LIVE_LEFT_OUT.replace("{items}", &items))
+    }
+}
+
+/// Add `notice` to a paste's answer.
+fn with_notice(mut v: Value, notice: Option<String>) -> Value {
+    if let Some(n) = notice {
+        if !v.is_object() {
+            v = json!({});
+        }
+        v["notice"] = json!(n);
+    }
+    v
+}
+
+/// Paste the session's clipboard (this window's copy, or one a DeckCraft copy brought in).
+/// `shareable` leaves out what live editing can't share and says so.
+fn paste_own(s: &mut Session, shareable: bool) -> Result<Value> {
+    if !shareable {
+        return paste_clipboard(s);
+    }
+    let saved = s.clipboard.clone();
+    let mut d = Dropped::default();
+    live_filter(&mut s.clipboard, &mut d);
+    let r = paste_clipboard(s);
+    let pastes = s.clipboard.pastes;
+    s.clipboard = saved;
+    s.clipboard.pastes = pastes;
+    Ok(with_notice(r?, d.live_notice()))
+}
+
+/// Leave out of `clip` what live editing can't share yet (deckcraft-live's net): pictures, video,
+/// audio, tables, charts, ink, 3-D models and kept objects, picture fills, and slides' kept
+/// data. Counted in `d`.
+fn live_filter(clip: &mut crate::Clipboard, d: &mut Dropped) {
+    fn shapes(v: &mut Vec<Shape>, d: &mut Dropped, depth: usize) {
+        v.retain_mut(|sh| {
+            if depth < 64
+                && let Some(ch) = sh.children_mut()
+            {
+                shapes(ch, d, depth + 1);
+            }
+            let keep = match &sh.kind {
+                deckcraft_model::ShapeKind::Picture { .. } => {
+                    d.pictures += 1;
+                    false
+                }
+                deckcraft_model::ShapeKind::Media(_) => {
+                    d.media += 1;
+                    false
+                }
+                deckcraft_model::ShapeKind::Table(_) => {
+                    d.tables += 1;
+                    false
+                }
+                deckcraft_model::ShapeKind::Chart(_) => {
+                    d.charts += 1;
+                    false
+                }
+                k if !richclip::shareable_kind(k) => {
+                    d.other += 1;
+                    false
+                }
+                deckcraft_model::ShapeKind::Group { children, .. } => !children.is_empty(),
+                _ => true,
+            };
+            if keep && !crate::media_refs::shapes_media(std::slice::from_ref(sh)).is_empty() {
+                // A shape filled with a picture, or with a picture bullet.
+                d.pictures += 1;
+                return false;
+            }
+            keep
+        });
+    }
+    shapes(&mut clip.shapes, d, 0);
+    shapes(&mut clip.placeholders, d, 0);
+    for sl in &mut clip.slides {
+        shapes(&mut sl.shapes, d, 0);
+        // Slides with animations or comments stay as they are: the live session refuses them
+        // and says why (Ruling D15).
+        sl.tags.clear();
+        sl.raw_ext = None;
+        if !crate::media_refs::slide_media(sl).is_empty() {
+            // A picture background (or a picture in the notes).
+            sl.background = None;
+            if !crate::media_refs::slide_media(sl).is_empty() {
+                sl.notes = TextBody::default();
+            }
+            d.pictures += 1;
+        }
+    }
+    clip.media.clear();
+}
+
+/// Paste HTML another program wrote: its text (into the text being edited, or a new text box),
+/// its tables (as tables on the slide) and its pictures (as pictures on the slide).
+fn paste_imported(s: &mut Session, im: richclip::Imported, shareable: bool) -> Result<Value> {
+    let editing = s.doc()?.selection.text.is_some();
+    let mut d = Dropped::default();
+    let mut notice = None;
+    let mut r = json!({});
+    let as_tables = !editing && !shareable && !im.tables.is_empty() && !im.loose;
+    if as_tables {
+        r = paste_tables(s, &im.tables)?;
+    } else if let Some(body) = &im.body {
+        if shareable && !im.tables.is_empty() {
+            notice = Some(LIVE_TABLES_AS_TEXT.to_string());
+        }
+        r = if editing { super::text::paste_body(s, body)? } else { paste_external_body(s, body)? };
+    }
+    if !im.pictures.is_empty() {
+        if editing {
+            notice = Some(PICTURES_IN_TEXT.to_string());
+        } else if shareable {
+            d.pictures += im.pictures.len();
+            notice = d.live_notice();
+        } else {
+            r = insert_pictures(s, &im.pictures)?;
+        }
+    }
+    Ok(with_notice(r, notice))
+}
+
+/// After a plain-text paste, the paste's pictures.
+fn paste_pictures_after(s: &mut Session, r: Value, pictures: &[richclip::PastedPicture], shareable: bool) -> Result<Value> {
+    if pictures.is_empty() {
+        return Ok(r);
+    }
+    if s.doc()?.selection.text.is_some() {
+        return Ok(with_notice(r, Some(PICTURES_IN_TEXT.to_string())));
+    }
+    if shareable {
+        let d = Dropped { pictures: pictures.len(), ..Default::default() };
+        return Ok(with_notice(r, d.live_notice()));
+    }
+    insert_pictures(s, pictures)
+}
+
+/// Pasted pictures on the current slide, each at its size (fitted inside the slide), centred, the
+/// later ones a little down and right.
+fn insert_pictures(s: &mut Session, pictures: &[richclip::PastedPicture]) -> Result<Value> {
+    let size = s.doc()?.doc.slide_size;
+    let mut ids = Vec::new();
+    for (k, pic) in pictures.iter().enumerate() {
+        let mut params = json!({"name": "Pasted image.png", "data": base64_encode(&pic.data)});
+        if pic.w > 0.0 && pic.h > 0.0 {
+            let fit = (size.width * 0.9 / pic.w).min(size.height * 0.9 / pic.h).min(1.0);
+            let (w, h) = (pic.w * fit, pic.h * fit);
+            let off = 12.0 * k as f64;
+            params["rect"] = json!([((size.width - w) / 2.0 + off).max(0.0), ((size.height - h) / 2.0 + off).max(0.0), w, h]);
+        }
+        let v = s.execute("insert.picture", &params)?;
+        if let Some(id) = v.get("id") {
+            ids.push(id.clone());
+        }
+    }
+    Ok(json!({"ids": ids}))
+}
+
+/// Pasted tables as tables on the slide, their cells keeping the text's formatting.
+fn paste_tables(s: &mut Session, tables: &[Vec<Vec<TextBody>>]) -> Result<Value> {
+    let mut ids = Vec::new();
+    for rows in tables.iter().take(8) {
+        let nrows = rows.len().clamp(1, 75);
+        let ncols = rows.iter().map(Vec::len).max().unwrap_or(1).clamp(1, 75);
+        let v = s.execute("insert.table", &json!({"rows": nrows, "cols": ncols}))?;
+        let id = v.get("id").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok()).ok_or_else(|| bad("edit.paste", "no table"))?;
+        s.edit(|doc, sel| {
+            let list = crate::shapes_mut(doc, sel).ok_or_else(|| bad("edit.paste", "no slide"))?;
+            if let Some(sh) = deckcraft_model::find_shape_mut(list, ShapeId(id))
+                && let deckcraft_model::ShapeKind::Table(t) = &mut sh.kind
+            {
+                for (r, row) in rows.iter().enumerate().take(nrows) {
+                    for (c, body) in row.iter().enumerate().take(ncols) {
+                        if let Some(cell) = t.cell_mut(r, c) {
+                            cell.text = body.clone();
+                        }
+                    }
+                }
+            }
+            Ok(json!({}))
+        })?;
+        ids.push(id);
+    }
+    Ok(json!({"ids": ids}))
+}
+
+/// Paste the session's clipboard as it is.
+fn paste_clipboard(s: &mut Session) -> Result<Value> {
     let editing = s.doc()?.selection.text.is_some();
     if editing {
         if let Some(body) = s.clipboard.text.clone() {
@@ -425,6 +795,11 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({"ids": ids}))
         });
     }
+    if let Some(body) = &clip.text
+        && !body.text().is_empty()
+    {
+        return paste_external_body(s, body);
+    }
     if !clip.plain.is_empty() {
         let t = clip.plain.clone();
         return paste_plain(s, &t);
@@ -450,6 +825,13 @@ fn paste_external_body(s: &mut Session, body: &TextBody) -> Result<Value> {
         if let Some(t) = sh.text.as_mut() {
             let (wrap, autofit) = (t.body.wrap, t.body.autofit);
             *t = body.clone();
+            // A new text box has no list style: a pasted bullet hangs as a text box's bullets do.
+            for para in &mut t.paragraphs {
+                if para.props.bullet.as_ref().is_some_and(|b| !matches!(b, deckcraft_model::text::Bullet::None)) && para.props.margin_left.is_none() {
+                    para.props.margin_left = Some(22.5 + 36.0 * f64::from(para.level));
+                    para.props.indent.get_or_insert(-22.5);
+                }
+            }
             t.body.wrap = wrap;
             t.body.autofit = autofit;
         }
@@ -471,8 +853,9 @@ fn paste_plain(s: &mut Session, text: &str) -> Result<Value> {
 }
 
 fn paste_special(s: &mut Session, p: &Value) -> Result<Value> {
+    let shared = json!({"shareable": super::bool_param(p, "shareable").unwrap_or(false)});
     match str_param(p, "as").unwrap_or("destinationTheme") {
-        "destinationTheme" | "useDestinationTheme" => paste(s, &json!({})),
+        "destinationTheme" | "useDestinationTheme" => paste(s, &shared),
         "text" | "keepTextOnly" => paste_text(s, &json!({})),
         "keepSource" | "keepSourceFormatting" => {
             let saved = s.clipboard.clone();
@@ -480,7 +863,7 @@ fn paste_special(s: &mut Session, p: &Value) -> Result<Value> {
                 bake_theme(&mut s.clipboard.shapes, theme);
                 bake_theme(&mut s.clipboard.placeholders, theme);
             }
-            let r = paste(s, &json!({}));
+            let r = paste(s, &shared);
             let pastes = s.clipboard.pastes;
             s.clipboard = saved;
             s.clipboard.pastes = pastes;

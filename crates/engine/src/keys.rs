@@ -177,6 +177,12 @@ impl Session {
             "space" | " " => "Space",
             _ => k,
         };
+        // Ctrl+Shift+V pastes the formatting the Format Painter picked up (Ctrl+Shift+C), as the
+        // presentation program does; with nothing picked up it pastes text only.
+        if mods.cmd && mods.shift && !mods.alt && k == "v" && self.painter.is_some() {
+            let r = self.execute("format.painterApply", &json!({}))?;
+            return Ok(json!({"handled": true, "command": "format.painterApply", "result": r}));
+        }
         let found = crate::command_specs().iter().find(|c| c.shortcut.is_some_and(|s| shortcut_matches(s, key_name, mods))).map(|c| c.id);
         if let Some(id) = found {
             let r = self.execute(id, &json!({}))?;

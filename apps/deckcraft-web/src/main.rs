@@ -11,7 +11,10 @@
 //!   that started the pick (a dismissed picker or a closed document drops the file);
 //! - Save and Export trigger a browser download (or go to the framing page with `?host=parent`);
 //! - dropped files are read asynchronously by `web::WebShell` and delivered through the inbox;
-//! - preferences are not persisted.
+//! - preferences are not persisted;
+//! - Ctrl+C, Ctrl+X and Ctrl+V go through the page's own clipboard events (`clipboard`), with the
+//!   formatting, pictures and DeckCraft objects; Ctrl+Shift+V pastes text, Ctrl+Alt+C and
+//!   Ctrl+Alt+V copy and paste formatting.
 //!
 //! URL query flags: `?webgl` forces the WebGL2 backend instead of WebGPU; `?blank` starts with an
 //! empty presentation instead of the sample deck; `?show` starts the slide show.
@@ -23,6 +26,8 @@
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
+#[cfg(target_arch = "wasm32")]
+mod clipboard;
 #[cfg(target_arch = "wasm32")]
 mod host;
 #[cfg(any(target_arch = "wasm32", test))]

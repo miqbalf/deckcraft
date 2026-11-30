@@ -202,6 +202,16 @@ impl SlideApp {
     /// delivered exactly once in the next real UI pass. `ViewportInfo::visible()` is not a phase
     /// signal: a hidden root still gets a full pass for a screenshot or `RequestPaintWhileHidden`.
     pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // A browser paste event the page took (with its HTML and pictures): this frame's paste,
+        // in the same batch as its key.
+        // One at a time: eframe may hand a logic-only frame's input to the next pass again, so a
+        // paste stays in flight until a UI pass has read it (`ui_end` lets it go).
+        if self.web_paste.is_none()
+            && let Some(paste) = self.services.browser_paste.as_ref().and_then(crate::browser_paste::BrowserPaste::next)
+        {
+            raw.events.push(egui::Event::Paste(paste.text.clone()));
+            self.web_paste = Some(paste);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         for f in std::mem::take(&mut raw.dropped_files) {
             let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped file".into());

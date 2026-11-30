@@ -49,6 +49,8 @@ impl SlideApp {
     /// Issue due screenshots and finish pass-local UI bookkeeping. Call once at the end of a real
     /// pass after layout; the outer [`Self::ui`] wrapper observes IME output after this returns.
     pub(super) fn ui_end(&mut self, ctx: &egui::Context) {
+        // The browser paste this pass was given is spent, taken or not.
+        self.web_paste = None;
         self.ime_frame_viewport = None;
         self.capture.observe_ui(ctx);
         if !ctx.will_discard() {

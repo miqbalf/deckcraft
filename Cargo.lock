@@ -903,6 +903,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "chardetng"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13de944a44b5064ee5d3a5ceccc49a41bfec50f2580e66f82e87703acdb88b53"
+dependencies = [
+ "cfg-if",
+ "encoding_rs",
+ "memchr",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1143,6 +1154,11 @@ source = "git+https://github.com/storytold/craft-libs?rev=254e9a409b410dc93c0e06
 [[package]]
 name = "craft-codepage"
 version = "0.1.0"
+source = "git+https://github.com/miqbalf/craft-libs?rev=7e292c1780ab8796c24cb78310f9aeb033c99b11#7e292c1780ab8796c24cb78310f9aeb033c99b11"
+
+[[package]]
+name = "craft-codepage"
+version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=d0193d7e94b5ec180ecc2a152ea72047d39ac632#d0193d7e94b5ec180ecc2a152ea72047d39ac632"
 
 [[package]]
@@ -1179,16 +1195,39 @@ name = "craft-drawingml"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1#8048f8ef92da80fb3ce5a056d59ca591ee66faf1"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1)",
  "kurbo",
  "log",
  "serde",
 ]
 
 [[package]]
+name = "craft-flow"
+version = "0.1.0"
+source = "git+https://github.com/miqbalf/craft-libs?rev=7e292c1780ab8796c24cb78310f9aeb033c99b11#7e292c1780ab8796c24cb78310f9aeb033c99b11"
+dependencies = [
+ "craft-wordmodel",
+ "image",
+ "log",
+]
+
+[[package]]
 name = "craft-fonts-build"
 version = "0.1.0"
 source = "git+https://github.com/miqbalf/craft-libs?rev=0434267cbc03705d1a4a22986bfc533ae92b812b#0434267cbc03705d1a4a22986bfc533ae92b812b"
+
+[[package]]
+name = "craft-html"
+version = "0.1.0"
+source = "git+https://github.com/miqbalf/craft-libs?rev=7e292c1780ab8796c24cb78310f9aeb033c99b11#7e292c1780ab8796c24cb78310f9aeb033c99b11"
+dependencies = [
+ "craft-codepage 0.1.0 (git+https://github.com/miqbalf/craft-libs?rev=7e292c1780ab8796c24cb78310f9aeb033c99b11)",
+ "craft-flow",
+ "craft-math",
+ "craft-mime 0.1.0 (git+https://github.com/miqbalf/craft-libs?rev=7e292c1780ab8796c24cb78310f9aeb033c99b11)",
+ "craft-wordmodel",
+ "encoding_rs",
+]
 
 [[package]]
 name = "craft-i18n"
@@ -1246,6 +1285,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-math"
+version = "0.1.0"
+source = "git+https://github.com/miqbalf/craft-libs?rev=7e292c1780ab8796c24cb78310f9aeb033c99b11#7e292c1780ab8796c24cb78310f9aeb033c99b11"
+dependencies = [
+ "craft-xml 0.1.0 (git+https://github.com/miqbalf/craft-libs?rev=7e292c1780ab8796c24cb78310f9aeb033c99b11)",
+ "roxmltree",
+ "serde",
+]
+
+[[package]]
 name = "craft-mcp-server"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=bc186ca719958fcce3b6ee24794277eabed14609#bc186ca719958fcce3b6ee24794277eabed14609"
@@ -1283,11 +1332,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-mime"
+version = "0.1.0"
+source = "git+https://github.com/miqbalf/craft-libs?rev=7e292c1780ab8796c24cb78310f9aeb033c99b11#7e292c1780ab8796c24cb78310f9aeb033c99b11"
+dependencies = [
+ "chardetng",
+ "chrono",
+ "craft-codepage 0.1.0 (git+https://github.com/miqbalf/craft-libs?rev=7e292c1780ab8796c24cb78310f9aeb033c99b11)",
+ "encoding_rs",
+]
+
+[[package]]
 name = "craft-opc"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1#8048f8ef92da80fb3ce5a056d59ca591ee66faf1"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1)",
  "craft-zip 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1)",
  "log",
  "thiserror 2.0.21",
@@ -1309,7 +1369,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a0
 dependencies = [
  "craft-drawingml",
  "craft-opc",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1)",
  "kurbo",
  "log",
  "serde",
@@ -1412,6 +1472,30 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "craft-wordmodel"
+version = "0.1.0"
+source = "git+https://github.com/miqbalf/craft-libs?rev=7e292c1780ab8796c24cb78310f9aeb033c99b11#7e292c1780ab8796c24cb78310f9aeb033c99b11"
+dependencies = [
+ "base64 0.23.1",
+ "craft-math",
+ "log",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "craft-xml"
+version = "0.1.0"
+source = "git+https://github.com/miqbalf/craft-libs?rev=7e292c1780ab8796c24cb78310f9aeb033c99b11#7e292c1780ab8796c24cb78310f9aeb033c99b11"
+dependencies = [
+ "quick-xml 0.41.0",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1617,7 +1701,10 @@ name = "deckcraft-engine"
 version = "0.19.0"
 dependencies = [
  "chrono",
- "craft-mime",
+ "craft-flow",
+ "craft-html",
+ "craft-mime 0.1.0 (git+https://github.com/storytold/craft-libs?rev=254e9a409b410dc93c0e06ff66cd1e767893ac32)",
+ "craft-wordmodel",
  "deckcraft-anim",
  "deckcraft-color",
  "deckcraft-fonts",
@@ -1634,6 +1721,7 @@ dependencies = [
  "image",
  "js-sys",
  "log",
+ "miniz_oxide 0.9.1",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1771,7 +1859,7 @@ dependencies = [
  "craft-drawingml",
  "craft-opc",
  "craft-pptx",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1)",
  "deckcraft-color",
  "deckcraft-engine",
  "deckcraft-geom",
@@ -5230,6 +5318,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

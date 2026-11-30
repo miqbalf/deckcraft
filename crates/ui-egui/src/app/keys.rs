@@ -172,36 +172,7 @@ impl SlideApp {
                 egui::Event::Copy => self.publish_clipboard(ctx, false),
                 egui::Event::Cut => self.publish_clipboard(ctx, true),
                 egui::Event::Paste(text) if clip_events.paste_chord.is_some() => self.chord_paste(ctx, clip_events.paste_chord, &text),
-                egui::Event::Paste(text) => {
-                    // Our own marker for objects without text: paste what the session copied.
-                    let text = if text == OBJECTS_MARKER { String::new() } else { text };
-                    // A picture (TIFF from Keynote, a screenshot) lands when the paste has no text.
-                    // Text keeps its HTML (bold, italic, underline) when the host can read it.
-                    let html = self.services.clipboard_html.as_mut().and_then(|f| f()).filter(|h| !h.is_empty());
-                    // egui 0.37 sends `PasteImage` directly; the services fallback stays for
-                    // integrations that still send an empty `Paste`, and for a browser's Copy
-                    // Image, whose text is only the picture's link. Never insert twice.
-                    let wants_picture = text.is_empty() || super::clipboard::names_a_picture(&text, html.as_deref());
-                    let img = if wants_picture && !pasted_image_event { self.services.clipboard_image.as_mut().and_then(|f| f()) } else { None };
-                    let revision = self.session.active().map(|d| d.revision);
-                    let r = match img {
-                        Some(png) => self
-                            .run_engine("insert.picture", &json!({"name": "Pasted image.png", "data": deckcraft_engine::cmd::base64_encode(&png)})),
-                        None => {
-                            let mut params = json!({"text": text});
-                            if let Some(h) = html {
-                                params["html"] = Value::String(h);
-                            }
-                            self.run_engine("edit.paste", &params)
-                        }
-                    };
-                    if let Err(e) = r {
-                        self.set_status(e);
-                    }
-                    if self.session.active().map(|d| d.revision) != revision {
-                        self.note_application_edit(ctx);
-                    }
-                }
+                egui::Event::Paste(text) => self.paste_event(ctx, text, pasted_image_event),
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     if key == egui::Key::Tab {
                         // The slide has the keyboard, so Tab is ours (indent, tab character, next
@@ -215,6 +186,12 @@ impl SlideApp {
                     }
                     let mods = Mods { shift: modifiers.shift, alt: modifiers.alt, cmd: modifiers.command || modifiers.ctrl };
                     if clip_events.covers(key, mods) {
+                        continue;
+                    }
+                    // In a browser, Ctrl+Alt+C and Ctrl+Alt+V copy and paste formatting (Ctrl+Shift+V
+                    // pastes text only there). The paste event Ctrl+Alt+V may bring is not a paste.
+                    if self.web_keys && mods.cmd && mods.alt && !mods.shift && matches!(key, egui::Key::C | egui::Key::V) {
+                        self.web_format_key(ctx, key == egui::Key::C);
                         continue;
                     }
                     if !self.session.tool.drawing_freeform() && menus::ui_shortcut(self, key, mods) {
@@ -244,6 +221,71 @@ impl SlideApp {
 }
 
 impl SlideApp {
+    /// A paste event: the browser's (its HTML and picture files), the host clipboard's text with
+    /// its HTML, or a picture.
+    fn paste_event(&mut self, ctx: &egui::Context, text: String, pasted_image_event: bool) {
+        // Our own marker for objects without text: paste what the session copied.
+        let text = if text == OBJECTS_MARKER { String::new() } else { text };
+        // The browser's paste event, when the page took it: its HTML and picture files.
+        let web = self.web_paste.take();
+        // Its pictures are still being read: the paste comes in a later frame.
+        if web.as_ref().is_some_and(|w| w.later) {
+            return;
+        }
+        // A picture (TIFF from Keynote, a screenshot) lands when the paste has no text.
+        // Text keeps its HTML (the formatting, lists, pictures) when the host can read it.
+        let html = match &web {
+            Some(w) => w.html.clone(),
+            None => self.services.clipboard_html.as_mut().and_then(|f| f()),
+        }
+        .filter(|h| !h.is_empty());
+        // DeckCraft's own copy (another window's) rides in the HTML: never a picture.
+        let own = html.as_deref().is_some_and(|h| h.contains(deckcraft_engine::cmd::richclip::CLIP_ATTR));
+        // egui 0.37 sends `PasteImage` directly; the services fallback stays for
+        // integrations that still send an empty `Paste`, and for a browser's Copy
+        // Image, whose text is only the picture's link. Never insert twice.
+        let wants_picture = !own && web.is_none() && (text.is_empty() || super::clipboard::names_a_picture(&text, html.as_deref()));
+        let img = if wants_picture && !pasted_image_event { self.services.clipboard_image.as_mut().and_then(|f| f()) } else { None };
+        let revision = self.session.active().map(|d| d.revision);
+        let r = match img {
+            Some(png) => self.run_engine("insert.picture", &json!({"name": "Pasted image.png", "data": deckcraft_engine::cmd::base64_encode(&png)})),
+            None => {
+                let mut params = json!({"text": text});
+                if let Some(h) = html {
+                    params["html"] = Value::String(h);
+                }
+                if let Some(w) = web.filter(|w| !w.pictures.is_empty()) {
+                    params["pictures"] = w.pictures.iter().map(|p| Value::String(deckcraft_engine::cmd::base64_encode(p))).collect();
+                }
+                self.run_engine("edit.paste", &params)
+            }
+        };
+        match r {
+            Ok(v) => {
+                if let Some(n) = v.get("notice").and_then(Value::as_str) {
+                    self.set_status(crate::live::tr(n).to_string());
+                }
+            }
+            Err(e) => self.set_status(e),
+        }
+        if self.session.active().map(|d| d.revision) != revision {
+            self.note_application_edit(ctx);
+        }
+    }
+
+    /// The browser's Ctrl+Alt+C (`copy`, pick up the formatting) or Ctrl+Alt+V (paste it).
+    fn web_format_key(&mut self, ctx: &egui::Context, copy: bool) {
+        let id = if copy { "format.painter" } else { "format.painterApply" };
+        let revision = self.session.active().map(|d| d.revision);
+        if let Err(e) = self.run_engine(id, &json!({})) {
+            self.set_status(e);
+        }
+        if self.session.active().map(|d| d.revision) != revision {
+            self.note_application_edit(ctx);
+            self.flush_live();
+        }
+    }
+
     /// Pastes the host clipboard's picture, unless the live presentation takes no edits now.
     fn paste_clipboard_image(&mut self, refused: Option<&'static str>) {
         let Some(png) = self.services.clipboard_image.as_mut().and_then(|f| f()) else { return };
@@ -259,9 +301,14 @@ impl SlideApp {
 
     /// The browser's paste event for Ctrl+Shift+V or Ctrl+Alt+V, whose key came in the same batch.
     fn chord_paste(&mut self, ctx: &egui::Context, chord: Option<PasteChord>, text: &str) {
+        // The browser's paste whose pictures are still being read: its text comes with them.
+        if self.web_paste.take().is_some_and(|w| w.later) {
+            return;
+        }
         match chord {
-            // Paste Special's key opened the dialog, which pastes once a format is picked; the
-            // browser's paste for the same keystroke is not a second paste.
+            // Paste Special's key opened the dialog, which pastes once a format is picked (in a
+            // browser the key pasted the formatting); the browser's paste for the same keystroke
+            // is not a second paste.
             Some(PasteChord::Special) | None => {}
             // Paste and Match Formatting's key was dropped for this event: it pastes the
             // browser's text as text, once.

@@ -288,3 +288,87 @@ fn web_cmd_c_cmd_v_on_a_mac_pastes_once() {
     web_chord(&mut h, egui::Key::V, cmd, Some(egui::Event::Paste(clip)));
     assert_eq!(shapes(&h), before + 1, "one copy pasted");
 }
+
+/// A browser page whose `paste` events the window reads (W8): the app with the queue the page
+/// fills, and the browser's keys.
+fn browser_app() -> (H, crate::browser_paste::BrowserPaste) {
+    let pastes = crate::browser_paste::BrowserPaste::default();
+    let mut h = app_with(Services { browser_paste: Some(pastes.clone()), ..Default::default() });
+    h.state_mut().web_keys = true;
+    (h, pastes)
+}
+
+/// The page's paste event reaches the window through the raw input hook, in the same batch as
+/// `key` (when there is one) with `mods` held.
+fn browser_batch(h: &mut H, key: Option<(egui::Key, egui::Modifiers)>) {
+    let ctx = h.ctx.clone();
+    let mut raw = egui::RawInput::default();
+    h.state_mut().raw_input_hook(&ctx, &mut raw);
+    let k = |pressed, (key, modifiers)| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+    h.input_mut().events.extend(key.map(|k0| k(true, k0)));
+    h.input_mut().events.extend(raw.events);
+    h.input_mut().events.extend(key.map(|k0| k(false, k0)));
+    h.run_steps(2);
+}
+
+/// 1×1 PNG, enough for a picture shape.
+fn png() -> Vec<u8> {
+    const HEX: &str =
+        "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc0000003010100c9fe92ef0000000049454e44ae426082";
+    (0..HEX.len()).step_by(2).map(|i| u8::from_str_radix(&HEX[i..i + 2], 16).expect("hex")).collect()
+}
+
+fn pictures(h: &H) -> usize {
+    let slide = h.state().session.active().unwrap().current_slide().unwrap();
+    slide.shapes.iter().filter(|s| matches!(s.kind, deckcraft_model::ShapeKind::Picture { .. })).count()
+}
+
+/// W8: Ctrl+V in a browser pastes another program's HTML (the page's paste event, not eframe's
+/// text) with its formatting, once, in one Undo step.
+#[test]
+fn browser_ctrl_v_pastes_another_programs_formatting_once() {
+    let (mut h, pastes) = browser_app();
+    let id = ship_with_caret_at_end(&mut h);
+    pastes.push(crate::browser_paste::PastePayload { text: "Other".into(), html: Some("<p><b>Other</b></p>".into()), ..Default::default() });
+    browser_batch(&mut h, Some((egui::Key::V, CTRL)));
+    assert_eq!(shape_text(&h, id), "ShipOther", "pasted once");
+    assert!(bold_at(&h, id, "Other"), "the HTML's bold is kept");
+    one_undo_step(&mut h, |h| shape_text(h, id) == "Ship", "the paste");
+}
+
+/// W8: a paste whose picture files are still being read takes its key's frame without pasting
+/// this window's copy, and the picture lands once the files are read.
+#[test]
+fn browser_ctrl_v_with_a_picture_waits_for_it_and_pastes_once() {
+    let (mut h, pastes) = browser_app();
+    rect(&mut h);
+    h.state_mut().run("edit.copy", json!({})).unwrap();
+    h.state_mut().run("edit.deselect", json!({})).unwrap();
+    let (before, pics) = (shapes(&h), pictures(&h));
+    pastes.announce();
+    browser_batch(&mut h, Some((egui::Key::V, CTRL)));
+    assert_eq!(shapes(&h), before, "the key's frame pastes nothing (not this window's copy)");
+    pastes.push(crate::browser_paste::PastePayload { pictures: vec![png()], ..Default::default() });
+    browser_batch(&mut h, None);
+    assert_eq!((shapes(&h), pictures(&h)), (before + 1, pics + 1), "the screenshot is one picture");
+}
+
+/// W8: in a browser Ctrl+Alt+C picks up the formatting and Ctrl+Alt+V pastes it, leaving the text.
+#[test]
+fn browser_ctrl_alt_c_and_v_copy_and_paste_formatting() {
+    let (mut h, _) = browser_app();
+    let v = h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [80.0, 80.0, 300.0, 80.0], "text": "Ship Other"})).unwrap();
+    let id = v["id"].as_u64().unwrap();
+    h.state_mut().run("text.edit", json!({"id": id})).unwrap();
+    h.state_mut().run("text.select", json!({"anchor": [0, 0], "caret": [0, 4]})).unwrap();
+    h.state_mut().run("format.bold", json!({"on": true})).unwrap();
+    h.run_steps(1);
+    let alt = egui::Modifiers { alt: true, ..CTRL };
+    web_chord(&mut h, egui::Key::C, alt, None);
+    h.state_mut().run("text.select", json!({"anchor": [0, 5], "caret": [0, 10]})).unwrap();
+    h.run_steps(1);
+    web_chord(&mut h, egui::Key::V, alt, None);
+    assert_eq!(shape_text(&h, id), "Ship Other", "the text is unchanged");
+    assert!(bold_at(&h, id, "Other"), "the formatting was pasted");
+    assert!(h.state().dialog.is_none(), "no Paste Special in a browser");
+}

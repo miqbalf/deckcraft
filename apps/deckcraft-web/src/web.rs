@@ -29,6 +29,7 @@ pub fn start() {
         // canvas opts a page in that runs DeckCraft in its own document. The presenter popup is
         // never the framed page.
         let hosted = crate::presenter::token().is_none();
+        let page_canvas = canvas.clone();
         let bridge = if hosted { crate::host::Bridge::detect(&canvas) } else { None };
         if hosted && bridge.is_none() && query_param("host").as_deref() == Some("parent") {
             log::warn!("?host=parent needs a framing page on the same origin; saves download instead");
@@ -55,6 +56,13 @@ pub fn start() {
                     }
                     let inbox: Inbox = Inbox::default();
                     let mut services = services(inbox.clone(), cc.egui_ctx.clone());
+                    // Ctrl+C / Ctrl+V with the formatting, pictures and DeckCraft objects: the page
+                    // reads and writes the browser's clipboard events itself (eframe's carry text).
+                    let browser_paste = deckcraft_ui_egui::browser_paste::BrowserPaste::default();
+                    match crate::clipboard::listen(page_canvas.clone(), browser_paste.clone(), cc.egui_ctx.clone()) {
+                        Ok(()) => crate::clipboard::wire(&mut services, browser_paste),
+                        Err(e) => log::error!("formatted copy and paste is unavailable: {e}"),
+                    }
                     // Live editing: the parent's `live` messages and the session's tickets (`host`).
                     let live_events = crate::host::LiveEvents::default();
                     let live = crate::host::Live::default();

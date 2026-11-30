@@ -27,6 +27,11 @@ i_overlay = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
 image = { workspace = true }
+# Clipboard HTML in (W8) and the DeckCraft-to-DeckCraft payload inside it (deflate).
+craft-html = { workspace = true }
+craft-flow = { workspace = true }
+craft-wordmodel = { workspace = true }
+miniz_oxide = { workspace = true }
 chrono = { workspace = true }
 
 [dev-dependencies]
