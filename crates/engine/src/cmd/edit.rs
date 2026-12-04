@@ -1171,7 +1171,9 @@ fn remove_gone(shapes: &mut Vec<Shape>, ids: &[ShapeId]) -> Vec<ShapeId> {
     before.into_iter().filter(|i| !left.contains(i)).collect()
 }
 
-/// Remove shapes by id anywhere in the tree; empty groups go too.
+/// Remove shapes by id anywhere in the tree; a group this removal empties goes too (and so on
+/// up). A group that was empty before stays: a file can carry one, and deleting something else on
+/// the slide is no reason to drop it.
 pub(crate) fn remove_shapes(shapes: &mut Vec<Shape>, ids: &[ShapeId]) -> usize {
     let before = count(shapes);
     fn rec(v: &mut Vec<Shape>, ids: &[ShapeId], depth: usize) {
@@ -1179,12 +1181,17 @@ pub(crate) fn remove_shapes(shapes: &mut Vec<Shape>, ids: &[ShapeId]) -> usize {
         if depth > 64 {
             return;
         }
+        let mut emptied = Vec::new();
         for s in v.iter_mut() {
             if let Some(ch) = s.children_mut() {
+                let had = !ch.is_empty();
                 rec(ch, ids, depth + 1);
+                if had && ch.is_empty() {
+                    emptied.push(s.id);
+                }
             }
         }
-        v.retain(|s| !s.is_group() || !s.children().is_empty());
+        v.retain(|s| !emptied.contains(&s.id));
     }
     rec(shapes, ids, 0);
     before.saturating_sub(count(shapes))
