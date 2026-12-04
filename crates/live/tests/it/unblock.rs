@@ -734,10 +734,10 @@ fn random_mix_of_the_new_commands_converges_under_delivery_faults() {
 }
 
 /// The same mix with the relay's "retry" refusal as a third fault. Single refusals are sent again
-/// and land (`a_refused_submit_*` below), but in this mix the peers part: see the D0 report,
-/// "Refused submits in the random mix". `D0_TRACE=1` checks convergence after every round.
+/// and land (`a_refused_submit_*` below). In this mix the peers parted (the D0 report, "Refused
+/// submits in the random mix") until collab-craft 12300bd: a resend no longer merges own edits
+/// across a hole in their clocks. `D0_TRACE=1` checks convergence after every round.
 #[test]
-#[ignore = "diverges: a peer's edits after a retry refusal never reach the others (D0 report, round 2)"]
 fn random_mix_with_retry_refusals_converges() {
     run_mix(&[0, 1, 2]);
 }

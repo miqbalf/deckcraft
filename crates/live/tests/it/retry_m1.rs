@@ -1,7 +1,8 @@
 //! The relay's "retry" refusal in a random mix of M1 (pre-D0) commands only: the evidence for
 //! whether the divergence of `unblock::random_mix_with_retry_refusals_converges` predates lane D0
 //! (D0 round-2 review R2-1). It runs the same harness on any branch that has
-//! `DeckDoc::pending_debug`. Ignored: it diverges, and the fix belongs to collab-craft (lane R1).
+//! `DeckDoc::pending_debug`. It diverged until collab-craft 12300bd (a resend never merges own
+//! edits across a hole in their clocks), and now runs with the rest.
 
 use deckcraft_model::ShapeId;
 use serde_json::json;
@@ -56,7 +57,6 @@ fn m1_step(p: &mut P, rng: &mut Rng) -> &'static str {
 }
 
 #[test]
-#[ignore = "diverges: a peer's edits after a retry refusal never reach the others (collab-craft, lane R1)"]
 fn m1_mix_with_retry_refusals_converges() {
     let mut refusals = 0;
     for seed in seeds_or(&[1]) {
