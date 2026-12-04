@@ -504,6 +504,22 @@ fn the_schema_revision_keeps_older_builds_out_of_d0_rooms() {
     assert!(schema_for(1).starts_with("deckcraft/1_"), "the old string is what 0.19.0 sends");
 }
 
+#[test]
+fn the_schema_prefix_is_the_literal_the_release_workflow_looks_for() {
+    use deckcraft_live::schema::{SCHEMA_PREFIX, SCHEMA_REV, schema, schema_for};
+    assert!(SCHEMA_PREFIX == format!("deckcraft/{SCHEMA_REV}_"), "SCHEMA_PREFIX follows SCHEMA_REV");
+    assert!(schema().starts_with(SCHEMA_PREFIX) && schema_for(SCHEMA_REV) == schema(), "schema() starts with it");
+    // The desktop release job greps each binary for the prefix, and its release note names it.
+    let wf = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/udincraft-release.yml");
+    let text = std::fs::read_to_string(&wf).expect("the release workflow");
+    let checks = text.matches(&format!("grep -a -q \"{SCHEMA_PREFIX}\"")).count();
+    assert!(checks == 3, "the three desktop checks grep for {SCHEMA_PREFIX}: {checks}");
+    let note = text.lines().find(|l| l.contains("Live editing works with servers running")).expect("the release note line");
+    assert!(note.contains(&format!("{SCHEMA_PREFIX}$DECKCRAFT_LIVE_BUILD")), "the release note names {SCHEMA_PREFIX}: {note}");
+    let other = text.matches("grep -a -q \"deckcraft/").count();
+    assert!(other == checks, "no check greps for another revision");
+}
+
 /// Each slide's section index by its title.
 fn section_by_title(p: &Presentation) -> BTreeMap<String, usize> {
     p.sections.iter().enumerate().flat_map(|(i, s)| s.slides.iter().map(move |id| (title_of(p, *id), i))).collect()
@@ -536,6 +552,65 @@ fn concurrent_moves_of_one_slide_put_it_in_the_winning_moves_section() {
         }
         assert!(section_titles(&saved(&r.peers[1].rebuilt())) == section_titles(&doc), "the saved file agrees (seed {seed})");
     }
+}
+
+/// Each slide's `pos` and `section` as peer 0's replica holds them.
+fn places(r: &Room) -> BTreeMap<SlideId, (String, Option<serde_json::Value>)> {
+    let rep = r.peers[0].live.replica().expect("replica");
+    r.peers[0].doc().slides.iter().filter_map(|s| rep.slide(s.id).map(|e| (s.id, (e.pos.clone(), e.fields.get("section").cloned())))).collect()
+}
+
+#[test]
+fn a_slide_that_changes_section_gets_a_new_place_in_the_same_write() {
+    // Every single move in `[one two | three four]`. A move can leave the moved slide's key alone
+    // and give its neighbour a new one; a slide that ends in another section must still get a
+    // fresh `pos` with its `section`, so the two always come from one writer (round 2 FR4a).
+    for from in 0..4usize {
+        for to in (0..4usize).filter(|t| *t != from) {
+            let mut r = Room::new(section_deck(), 2, 600 + (from * 4 + to) as u64);
+            let (before, sec_before) = (places(&r), section_by_title(&r.peers[0].doc()));
+            r.peers[0].run("slide.move", json!({"from": from, "to": to})).expect("move");
+            let (after, doc) = (places(&r), r.peers[0].doc());
+            let sec_after = section_by_title(&doc);
+            for (id, (pos, sec)) in &after {
+                let (pos0, sec0) = &before[id];
+                let name = title_of(&doc, *id);
+                let crossed = sec_before.get(&name) != sec_after.get(&name);
+                if sec != sec0 || crossed {
+                    assert!(pos != pos0, "{from}->{to}: {name} changed section ({sec0:?}->{sec:?}) without a new pos");
+                }
+            }
+            r.settle();
+            r.assert_converged();
+            assert!(consistent(&r.peers[1].doc()), "{from}->{to}: consistent");
+        }
+    }
+}
+
+#[test]
+fn undo_of_a_move_leaves_a_slide_someone_moved_since() {
+    // `[one two | three four]`: peer 0 moves "four" to the front (into the first section); peer 1
+    // then moves it on to third place, still in the first section, so peer 1 wrote the same
+    // `section` and a new `pos`. Peer 0's undo must skip both: putting back the old `section`
+    // under peer 1's place would pull "four" (and every slide after it) into Part B (round 2
+    // FR4b).
+    let mut r = Room::new(section_deck(), 2, 700);
+    let four = r.peers[0].doc().slides[3].id;
+    let name = title_of(&r.peers[0].doc(), four);
+    r.peers[0].run("slide.move", json!({"from": 3, "to": 0})).expect("move");
+    r.settle();
+    r.peers[1].run("slide.move", json!({"from": 0, "to": 2})).expect("move on");
+    r.settle();
+    r.assert_converged();
+    let moved = section_titles(&r.peers[0].doc());
+    assert!(section_by_title(&r.peers[0].doc())[&name] == 0, "four is in the first section: {moved:?}");
+    let _ = r.peers[0].run("edit.undo", json!({}));
+    r.settle();
+    r.assert_converged();
+    let doc = r.peers[0].doc();
+    assert!(doc.slides[2].id == four, "four stays where peer 1 put it");
+    assert!(section_titles(&doc) == moved, "and in the section that place gives it: {:?}", section_titles(&doc));
+    assert!(consistent(&doc));
 }
 
 /// The groups of `p` with no child.
@@ -655,6 +730,22 @@ fn step(p: &mut P, rng: &mut Rng) -> (&'static str, bool) {
 
 #[test]
 fn random_mix_of_the_new_commands_converges_under_delivery_faults() {
+    run_mix(&[0, 1]);
+}
+
+/// The same mix with the relay's "retry" refusal as a third fault. Single refusals are sent again
+/// and land (`a_refused_submit_*` below), but in this mix the peers part: see the D0 report,
+/// "Refused submits in the random mix". `D0_TRACE=1` checks convergence after every round.
+#[test]
+#[ignore = "diverges: a peer's edits after a retry refusal never reach the others (D0 report, round 2)"]
+fn random_mix_with_retry_refusals_converges() {
+    run_mix(&[0, 1, 2]);
+}
+
+/// The random mix with the fault kinds `kinds` (0: link drop, 1: link drop after a read, 2: the
+/// relay refuses the next submit for now). `D0_FAULTS=0,2` overrides them, `D0_NO_FAULTS` turns
+/// them off.
+fn run_mix(kinds: &[usize]) {
     let base = deck_bytes(|s| {
         add_box(s, "a", [40.0, 40.0, 120.0, 60.0]);
         add_box(s, "b", [100.0, 60.0, 120.0, 60.0]);
@@ -667,23 +758,30 @@ fn random_mix_of_the_new_commands_converges_under_delivery_faults() {
         s.execute("slide.go", &json!({"index": 0})).expect("go");
     });
     let mut ran: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let mut faults = (0usize, 0usize);
+    let mut faults = [0usize; 3];
     for seed in seeds_or(&[1, 2, 3, 4, 5, 6, 7, 8]) {
         let mut r = Room::new(base.clone(), 3, 300 + seed);
         let mut rng = Rng(seed);
         let mut down = [0usize; 3];
-        for _round in 0..20 {
+        let trace = std::env::var("D0_TRACE").is_ok();
+        let mut log: Vec<String> = Vec::new();
+        for round in 0..20 {
+            let before = faults;
             // Delivery faults, so concurrent edits reach the relay and the peers in other orders:
             // a peer's link drops for a few rounds (its edits wait and go after everyone else's,
             // and it gets the room's in one replay), at once or after it already read what was
-            // waiting for it. (The relay's "retry" refusal is left out: it loses an edit on M1
-            // commands too, see `probe_a_refused_submit_is_sent_again`.)
-            fault(&mut r, &mut rng, &mut down, &mut faults);
-            for p in &mut r.peers {
+            // waiting for it; or the relay refuses the next submit for now (its "retry" code), and
+            // the client sends it again later on wall time.
+            fault(&mut r, &mut rng, &mut down, &mut faults, kinds);
+            if faults != before {
+                log.push(format!("round {round}: fault {faults:?} down {down:?}"));
+            }
+            for (pi, p) in r.peers.iter_mut().enumerate() {
                 let (name, ok) = step(p, &mut rng);
                 if ok {
                     *ran.entry(name).or_default() += 1;
                 }
+                log.push(format!("round {round}: peer {pi} {name} {ok}"));
             }
             for (i, d) in down.iter_mut().enumerate() {
                 if *d > 0 {
@@ -697,6 +795,20 @@ fn random_mix_of_the_new_commands_converges_under_delivery_faults() {
                 r.pump_all();
             } else {
                 r.settle();
+            }
+            if trace && down.iter().all(|d| *d == 0) {
+                let mut same = false;
+                for _ in 0..12 {
+                    r.settle();
+                    let first = r.peers[0].doc();
+                    same = r.peers.iter().all(|p| *p.doc() == *first);
+                    if same {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    r.tick(2_000);
+                }
+                assert!(same, "seed {seed}: the peers differ after round {round}:\n{}", log.join("\n"));
             }
         }
         for (i, d) in down.iter().enumerate() {
@@ -712,14 +824,28 @@ fn random_mix_of_the_new_commands_converges_under_delivery_faults() {
     for name in NEW {
         assert!(ran.get(name).copied().unwrap_or(0) > 0, "the mix ran {name} at least once: {ran:?}");
     }
-    assert!(std::env::var("D0_NO_FAULTS").is_ok() || (faults.0 > 0 && faults.1 > 0), "the mix dropped links both ways: {faults:?}");
+    let some = std::env::var("D0_NO_FAULTS").is_ok() || std::env::var("D0_FAULTS").is_ok();
+    assert!(some || kinds.iter().all(|k| faults[*k] > 0), "the mix ran every fault kind of {kinds:?}: {faults:?}");
 }
 
-/// One random delivery fault (or none): a link drop now, or right after the relay read a submit.
-fn fault(r: &mut Room, rng: &mut Rng, down: &mut [usize; 3], faults: &mut (usize, usize)) {
+/// One random delivery fault of `kinds` (or none): a link drop now, or right after the relay read
+/// a submit, or a refusal for now of the next submit.
+fn fault(r: &mut Room, rng: &mut Rng, down: &mut [usize; 3], faults: &mut [usize; 3], kinds: &[usize]) {
     let faults_on = std::env::var("D0_NO_FAULTS").is_err();
-    let kind = if faults_on { rng.below(5) } else { 4 };
-    if kind > 1 {
+    let mut kind = if faults_on { rng.below(6) } else { 5 };
+    let allowed = match std::env::var("D0_FAULTS") {
+        Ok(only) => only.split(',').any(|k| k.trim() == kind.to_string()),
+        Err(_) => kinds.contains(&kind),
+    };
+    if !allowed {
+        kind = 5;
+    }
+    if kind == 2 {
+        r.relay.refuse_next_submits(1);
+        faults[2] += 1;
+        return;
+    }
+    if kind > 2 {
         return;
     }
     let i = rng.below(3);
@@ -728,10 +854,10 @@ fn fault(r: &mut Room, rng: &mut Rng, down: &mut [usize; 3], faults: &mut (usize
     }
     if kind == 0 {
         r.drop_link(i);
-        faults.0 += 1;
+        faults[0] += 1;
     } else {
         r.relay.drop_link_after_read(r.peers[i].live.core().hub());
-        faults.1 += 1;
+        faults[1] += 1;
     }
     down[i] = 1 + rng.below(3);
 }
@@ -745,6 +871,8 @@ fn settle_until_equal(r: &mut Room, seed: u64) {
         if r.peers.iter().all(|p| *p.doc() == *first) {
             break;
         }
+        // A refused submit goes again on wall time (collab-craft `RETRY_FIRST`, 250 ms).
+        std::thread::sleep(std::time::Duration::from_millis(300));
         r.tick(2_000);
     }
     for i in 1..r.peers.len() {
@@ -753,7 +881,10 @@ fn settle_until_equal(r: &mut Room, seed: u64) {
             let ids = |d: &Presentation| d.slides.iter().map(|s| s.id.0).collect::<Vec<_>>();
             let st = |k: usize| {
                 format!(
-                    "live={} editable={} holding={} slides={:?} rebuilt={:?}",
+                    "space={:?} unconfirmed={} connected={} live={} editable={} holding={} slides={:?} rebuilt={:?}",
+                    r.peers[k].live.core().live().space(),
+                    r.peers[k].live.core().live().unconfirmed_edits(),
+                    r.peers[k].live.core().live().connected(),
                     matches!(r.peers[k].live.status(), craft_live::LiveStatus::Live { .. }),
                     r.peers[k].live.editable(),
                     r.peers[k].live.holding(),
@@ -761,7 +892,14 @@ fn settle_until_equal(r: &mut Room, seed: u64) {
                     ids(&r.peers[k].rebuilt())
                 )
             };
-            panic!("seed {seed}: peer {i} differs from peer 0: {}\n0: {}\n{i}: {}", crate::trace::first_difference(&x, &y, ""), st(0), st(i));
+            let others: Vec<String> = (1..r.peers.len()).filter(|k| *k != i).map(|k| format!("{k}: {}", st(k))).collect();
+            panic!(
+                "seed {seed}: peer {i} differs from peer 0: {}\n0: {}\n{i}: {}\n{}",
+                crate::trace::first_difference(&x, &y, ""),
+                st(0),
+                st(i),
+                others.join("\n")
+            );
         }
     }
 }
@@ -792,18 +930,20 @@ fn check_mix(r: &Room, seed: u64) {
     assert!(groups(&back) == groups(&doc), "and the groups (seed {seed})");
 }
 
-/// Probe, not D0: a submit the relay refuses for now (its "retry" code, the bus did not answer),
-/// on an M1 command only. Fails on `origin/main` too: the move stays on the author's screen and
-/// never reaches the room, and nobody is told. Reported to the coordinator; ignored until fixed.
+/// A submit the relay refuses for now (its "retry" code: the bus did not answer) is sent again
+/// and reaches the room. The first D0 report took this for a lost edit: the probe ran on the
+/// injected clock only, and the resend runs on wall time.
 #[test]
-#[ignore = "pre-existing: a submit refused with the retry code is lost (see the D0 report)"]
-fn probe_a_refused_submit_is_sent_again() {
+fn a_refused_submit_is_sent_again() {
     let mut r = Room::new(basic(), 2, 900);
     let a = find(&r.peers[0].doc(), "alpha");
     r.relay.refuse_next_submits(1);
     r.peers[0].run("shape.move", json!({"ids": [a.0], "dx": 40.0})).expect("move");
-    for _ in 0..30 {
+    // collab-craft resends a refused-for-now submit on wall time (`RETRY_FIRST` 250 ms, then up
+    // to `RETRY_MOST` 5 s), not on the injected clock: sleep for real between rounds.
+    for _ in 0..20 {
         r.settle();
+        std::thread::sleep(std::time::Duration::from_millis(300));
         r.tick(2_000);
     }
     r.settle();
@@ -815,4 +955,49 @@ fn probe_a_refused_submit_is_sent_again() {
         x(1),
         r.peers[0].notices.iter().map(|n| n.text.clone()).collect::<Vec<_>>()
     );
+}
+
+/// The first submit of peer 0's `edits` is refused for now; the room then settles on wall time
+/// (the resend runs on it). Whether the two peers then show the same deck.
+fn refused_then_settled(edits: &[(&str, serde_json::Value)], pump_between: bool) -> bool {
+    let mut r = Room::new(basic(), 2, 920);
+    r.relay.refuse_next_submits(1);
+    for (c, p) in edits {
+        let _ = r.peers[0].run(c, p.clone());
+        if pump_between {
+            r.settle();
+        }
+    }
+    for _ in 0..20 {
+        r.settle();
+        if *r.peers[0].doc() == *r.peers[1].doc() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        r.tick(2_000);
+    }
+    false
+}
+
+#[test]
+fn a_refused_submit_of_each_kind_reaches_the_room() {
+    let mut notes = serde_json::to_value(deckcraft_model::text::TextBody::default()).unwrap_or_default();
+    notes["paragraphs"] = json!([{"runs": [{"text": "note 1"}]}]);
+    let new = ("slide.new", json!({"layout": "titleOnly", "title": "n1"}));
+    let cases: Vec<(&str, Vec<(&str, serde_json::Value)>)> = vec![
+        ("notes", vec![("slide.notes", json!({"index": 0, "body": notes}))]),
+        ("a new slide", vec![new.clone()]),
+        ("a new slide, then its undo", vec![new.clone(), ("edit.undo", json!({}))]),
+        ("a duplicate", vec![("slide.duplicate", json!({"index": 0}))]),
+    ];
+    for (what, edits) in cases {
+        assert!(refused_then_settled(&edits, false), "refused {what}: the peers part");
+    }
+}
+
+#[test]
+fn a_refused_submit_followed_by_more_edits_reaches_the_room() {
+    let edits = vec![("slide.new", json!({"layout": "titleOnly", "title": "n1"})), ("slide.new", json!({"layout": "titleOnly", "title": "n2"}))];
+    assert!(refused_then_settled(&edits, false), "two edits, the first refused, no pump between");
+    assert!(refused_then_settled(&edits, true), "two edits, the first refused, a pump between");
 }
