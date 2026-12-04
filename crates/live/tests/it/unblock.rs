@@ -958,9 +958,12 @@ fn a_refused_submit_is_sent_again() {
 }
 
 /// The first submit of peer 0's `edits` is refused for now; the room then settles on wall time
-/// (the resend runs on it). Whether the two peers then show the same deck.
-fn refused_then_settled(edits: &[(&str, serde_json::Value)], pump_between: bool) -> bool {
+/// (the resend runs on it). Whether the two peers then show the same deck, and peer 1 shows what
+/// `landed` looks for (given the deck and the base's slide count): equal decks alone would also
+/// pass if the author had dropped its own edit (D0 round-2 review R2-3).
+fn refused_then_settled(edits: &[(&str, serde_json::Value)], pump_between: bool, landed: impl Fn(&Presentation, usize) -> bool) -> bool {
     let mut r = Room::new(basic(), 2, 920);
+    let base = r.peers[1].doc().slides.len();
     r.relay.refuse_next_submits(1);
     for (c, p) in edits {
         let _ = r.peers[0].run(c, p.clone());
@@ -971,7 +974,7 @@ fn refused_then_settled(edits: &[(&str, serde_json::Value)], pump_between: bool)
     for _ in 0..20 {
         r.settle();
         if *r.peers[0].doc() == *r.peers[1].doc() {
-            return true;
+            return landed(&r.peers[1].doc(), base);
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
         r.tick(2_000);
@@ -984,20 +987,26 @@ fn a_refused_submit_of_each_kind_reaches_the_room() {
     let mut notes = serde_json::to_value(deckcraft_model::text::TextBody::default()).unwrap_or_default();
     notes["paragraphs"] = json!([{"runs": [{"text": "note 1"}]}]);
     let new = ("slide.new", json!({"layout": "titleOnly", "title": "n1"}));
-    let cases: Vec<(&str, Vec<(&str, serde_json::Value)>)> = vec![
-        ("notes", vec![("slide.notes", json!({"index": 0, "body": notes}))]),
-        ("a new slide", vec![new.clone()]),
-        ("a new slide, then its undo", vec![new.clone(), ("edit.undo", json!({}))]),
-        ("a duplicate", vec![("slide.duplicate", json!({"index": 0}))]),
-    ];
-    for (what, edits) in cases {
-        assert!(refused_then_settled(&edits, false), "refused {what}: the peers part");
-    }
+    let titled = |t: &'static str| move |p: &Presentation, _: usize| slide_titles(p).iter().any(|x| x.contains(t));
+    assert!(
+        refused_then_settled(&[("slide.notes", json!({"index": 0, "body": notes}))], false, |p, _| p.slides[0].notes.text().contains("note 1")),
+        "refused notes: the peers part, or the note is not on peer 1"
+    );
+    assert!(refused_then_settled(std::slice::from_ref(&new), false, titled("n1")), "refused new slide: the peers part, or it is not on peer 1");
+    assert!(
+        refused_then_settled(&[new.clone(), ("edit.undo", json!({}))], false, |p, base| p.slides.len() == base),
+        "refused new slide, then its undo: the peers part"
+    );
+    assert!(
+        refused_then_settled(&[("slide.duplicate", json!({"index": 0}))], false, |p, base| p.slides.len() == base + 1),
+        "refused duplicate: the peers part, or the copy is not on peer 1"
+    );
 }
 
 #[test]
 fn a_refused_submit_followed_by_more_edits_reaches_the_room() {
     let edits = vec![("slide.new", json!({"layout": "titleOnly", "title": "n1"})), ("slide.new", json!({"layout": "titleOnly", "title": "n2"}))];
-    assert!(refused_then_settled(&edits, false), "two edits, the first refused, no pump between");
-    assert!(refused_then_settled(&edits, true), "two edits, the first refused, a pump between");
+    let both = |p: &Presentation, _: usize| ["n1", "n2"].iter().all(|t| slide_titles(p).iter().any(|x| x.contains(t)));
+    assert!(refused_then_settled(&edits, false, both), "two edits, the first refused, no pump between");
+    assert!(refused_then_settled(&edits, true, both), "two edits, the first refused, a pump between");
 }

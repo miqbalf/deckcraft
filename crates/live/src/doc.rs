@@ -510,6 +510,19 @@ impl DeckDoc {
         order::order(self.slides.iter().filter(|(_, e)| !e.del).map(|(id, e)| (*id, e.pos.clone())))
     }
 
+    /// The yrs state vector and what waits in the store for missing updates (`store.pending`,
+    /// with the clocks it is missing, and the pending delete set): for tests that look into a
+    /// divergence (D0 round-2 review R2-1).
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    pub fn pending_debug(&self) -> String {
+        use craft_collab::yrs::{ReadTxn, Transact};
+        let txn = self.y.doc().transact();
+        let store = txn.store();
+        let pending = store.pending_update().map(|p| format!("missing={:?} holds={:?}", p.missing, p.update.state_vector()));
+        format!("sv={:?} pending={pending:?} pending_ds={:?}", txn.state_vector(), store.pending_ds())
+    }
+
     #[must_use]
     pub fn slide(&self, id: SlideId) -> Option<SlideEntry> {
         self.slides.get(&id).cloned()
