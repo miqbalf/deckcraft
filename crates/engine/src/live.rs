@@ -342,6 +342,14 @@ impl RemoteCtx<'_> {
         Arc::make_mut(self.doc.to_mut()).slides = slides;
     }
 
+    /// The deck's sections and custom shows, as the live layer derives them after slides were
+    /// added, removed or moved.
+    pub fn set_sections(&mut self, sections: Vec<deckcraft_model::Section>, custom_shows: Vec<deckcraft_model::CustomShow>) {
+        let p = Arc::make_mut(self.doc.to_mut());
+        p.sections = sections;
+        p.custom_shows = custom_shows;
+    }
+
     /// `edit.delete`'s routine on one slide (by id), for shapes deleted by someone else. Returns
     /// every id that is gone ([`crate::cmd::edit::delete_shapes_in`]).
     pub fn delete_shapes(&mut self, slide: SlideId, ids: &[ShapeId]) -> Result<Vec<ShapeId>> {
