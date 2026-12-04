@@ -1,4 +1,4 @@
-//! The `deckcraft/1` yrs schema: root and key names, ids in map keys, the relay schema string and
+//! The `deckcraft` yrs schema (revision [`SCHEMA_REV`]): root and key names, ids in map keys, the relay schema string and
 //! the size limits.
 //!
 //! ```text
@@ -6,7 +6,8 @@
 //! "slides"  YMap   slide id (base 36) -> YMap:
 //!     "pos" order key, "del", "delBy", "layout", "hidden", "name", "transition", "background",
 //!     "colorMap", "showMaster", "notes" (YText), "notesBody" (the notes' BodyProps and list style),
-//!     "section" (the index of the presentation section the slide is in; -1 for none)
+//!     "section" (the index of the presentation section the slide is in, written with every
+//!     `pos` in a deck with sections; absent: where the base put it)
 //! "shapes"  YMap   shape id (base 36) -> YMap:
 //!     "slide", "parent" (0 at slide level), "z" order key among siblings, "del", "delBy", "kind"
 //!     (a group's without its children), "xfrm", "geom", "ph", "fill", "line", "effects", "style",
@@ -78,14 +79,30 @@ pub const MAX_SEED_BYTES: usize = 8 * 1024 * 1024;
 /// The planned content of one update at most (Ruling D10); the relay frame is 1 MiB.
 pub const UPDATE_BUDGET: usize = 640 * 1024;
 
-/// The relay's schema string for this build: `deckcraft/1_<build>` (Ruling D1). `<build>` is the
-/// compile-time `DECKCRAFT_LIVE_BUILD` (ASCII letters and digits, at most 40), else the crate
-/// version, so a room never mixes builds.
+/// The revision of the `deckcraft` schema. Raise it with every change of what a replica holds or
+/// how the rebuild reads it: the relay pins a room to the whole schema string, so a peer or a
+/// worker built before the change never joins a room of a build after it, whatever
+/// `DECKCRAFT_LIVE_BUILD` both were given (the live build id is pinned by hand across releases).
+///
+/// 1: M1 (L1-L8). 2: lane D0: the slide keys `notesBody` and `section`, a shape's `parent`
+/// written live (group, ungroup), sections and custom shows derived by the rebuild.
+pub const SCHEMA_REV: u32 = 2;
+
+/// The relay's schema string for this build: `deckcraft/<SCHEMA_REV>_<build>` (Ruling D1).
+/// `<build>` is the compile-time `DECKCRAFT_LIVE_BUILD` (ASCII letters and digits, at most 40),
+/// else the crate version, so a room never mixes schema revisions or builds.
 #[must_use]
 pub fn schema() -> String {
+    schema_for(SCHEMA_REV)
+}
+
+/// The schema string of revision `rev` for this build (an earlier revision is what a build
+/// before it sends; tests use it).
+#[must_use]
+pub fn schema_for(rev: u32) -> String {
     let build: String = option_env!("DECKCRAFT_LIVE_BUILD").unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).take(40).collect();
     let build = if build.is_empty() { env!("CARGO_PKG_VERSION").to_owned() } else { build };
-    format!("deckcraft/1_{build}")
+    format!("deckcraft/{rev}_{build}")
 }
 
 /// An id as a map key: lowercase base 36.

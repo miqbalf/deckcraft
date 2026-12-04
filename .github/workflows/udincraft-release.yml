@@ -42,7 +42,12 @@ env:
   # storytold/craft-fonts commit, checked out as ../craft-fonts (empty: the app embeds none).
   CRAFT_FONTS_REF: "26a79230872f9b2acd3dd68500677e294350ab94"
   # Baked in at compile time (crates/live: option_env!). It must equal the web build's id, or the
-  # relay refuses the desktop app (room schema deckcraft/1_<id>). A push run has no inputs: the default.
+  # relay refuses the desktop app (room schema deckcraft/<SCHEMA_REV>_<id>). A push run has no
+  # inputs: the default.
+  # Lane D0 raised SCHEMA_REV to 2 (crates/live/src/schema.rs): a D0 build needs a NEW live build id
+  # shared by the web build, the worker and this desktop build, and desktop 0.19.0 (deckcraft/1_*)
+  # does not join D0 rooms; the relay keeps the two apart. Change the default below when the D0
+  # web build ships.
   DECKCRAFT_LIVE_BUILD: ${{ inputs.live_build || '1705df33' }}
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0

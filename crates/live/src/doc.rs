@@ -1,4 +1,4 @@
-//! [`DeckDoc`]: the room's yrs document in the `deckcraft/1` schema ([`crate::schema`]).
+//! [`DeckDoc`]: the room's yrs document in the `deckcraft` schema ([`crate::schema`]).
 //!
 //! It holds every slide and shape of the pinned base deck (the seed) and what peers changed since.
 //! Reads go through a parsed index of the entries, kept up to date by the change observers, so a

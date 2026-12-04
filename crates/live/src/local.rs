@@ -62,20 +62,28 @@ pub(crate) fn plan(doc: &DeckDoc, e: &Edited, space: u32, uid: &str) -> Planned 
             out.writes.push(PlannedWrite::Del { target: Tomb::Slide(s.id), del: true, by: uid.to_owned() });
         }
     }
-    sections(&mut out, before, after, &earlier);
+    sections(&mut out, before, after, &earlier, &keys);
     out
 }
 
-/// The `section` key of each slide whose section the edit set or changed (lane D0): a new
-/// slide in a deck with sections, or one the engine put in another section.
-fn sections(out: &mut Planned, before: &Presentation, after: &Presentation, earlier: &HashMap<SlideId, &Arc<Slide>>) {
-    if after.sections.is_empty() || before.sections == after.sections {
+/// The `section` key of each slide in a deck with sections whose section the edit set or changed
+/// (lane D0), and of each slide that gets a new `pos`, even in the same section: the two keys
+/// then always come from the same writer, so concurrent moves of one slide never pair one
+/// peer's place with another's section (D0 review I1).
+fn sections(
+    out: &mut Planned,
+    before: &Presentation,
+    after: &Presentation,
+    earlier: &HashMap<SlideId, &Arc<Slide>>,
+    moved: &HashMap<SlideId, String>,
+) {
+    if after.sections.is_empty() {
         return;
     }
     let (was, now) = (crate::sections::index_of(before), crate::sections::index_of(after));
     for s in &after.slides {
         let Some(i) = now.get(&s.id) else { continue };
-        if !earlier.contains_key(&s.id) || was.get(&s.id) != Some(i) {
+        if !earlier.contains_key(&s.id) || was.get(&s.id) != Some(i) || moved.contains_key(&s.id) {
             out.writes.push(PlannedWrite::SetSlide { id: s.id, key: SECTION.to_owned(), value: (*i).into() });
             out.slides.insert(s.id);
         }

@@ -204,6 +204,18 @@ fn build_tree(doc: &DeckDoc, shapes: &BTreeMap<ShapeId, ShapeEntry>, slide: Slid
             kids.entry(parent).or_default().push((id, e.z.clone()));
         }
     }
+    // A group left with no child (two peers grouped the same shapes, and the other group took
+    // them all) goes as `edit.delete` takes a group whose last child went: through the delete
+    // routine, on every peer and in the save (D0 review I2). A group the base itself holds empty
+    // stays.
+    for (id, e) in shapes {
+        if e.slide == slide && !e.del && crate::doc::is_group_kind(&e.fields) && !kids.contains_key(&Some(*id)) {
+            let empty_in_base = base.shapes.get(id).is_some_and(|(s, _)| s.is_group() && s.children().is_empty());
+            if !empty_in_base {
+                dead.push(*id);
+            }
+        }
+    }
     let built = build_level(doc, shapes, &kids, None, base, 0);
     (built, dead)
 }
