@@ -17,7 +17,7 @@ use deckcraft_model::{Presentation, Shape, ShapeId, Slide, SlideId};
 
 use crate::doc::{DeckDoc, TextTarget, Tomb, shape_values, slide_values};
 use crate::order::between;
-use crate::schema::LAYOUT;
+use crate::schema::{LAYOUT, SECTION};
 use crate::split::PlannedWrite;
 use crate::text::{Chunk, TextOp, edit_ops};
 
@@ -62,7 +62,24 @@ pub(crate) fn plan(doc: &DeckDoc, e: &Edited, space: u32, uid: &str) -> Planned 
             out.writes.push(PlannedWrite::Del { target: Tomb::Slide(s.id), del: true, by: uid.to_owned() });
         }
     }
+    sections(&mut out, before, after, &earlier);
     out
+}
+
+/// The `section` key of each slide whose section the edit set or changed (lane D0): a new
+/// slide in a deck with sections, or one the engine put in another section.
+fn sections(out: &mut Planned, before: &Presentation, after: &Presentation, earlier: &HashMap<SlideId, &Arc<Slide>>) {
+    if after.sections.is_empty() || before.sections == after.sections {
+        return;
+    }
+    let (was, now) = (crate::sections::index_of(before), crate::sections::index_of(after));
+    for s in &after.slides {
+        let Some(i) = now.get(&s.id) else { continue };
+        if !earlier.contains_key(&s.id) || was.get(&s.id) != Some(i) {
+            out.writes.push(PlannedWrite::SetSlide { id: s.id, key: SECTION.to_owned(), value: (*i).into() });
+            out.slides.insert(s.id);
+        }
+    }
 }
 
 fn changed_slide(out: &mut Planned, doc: &DeckDoc, deck: &Presentation, b: &Slide, a: &Slide, space: u32, uid: &str) {
@@ -147,7 +164,12 @@ fn shapes(out: &mut Planned, doc: &DeckDoc, deck: &Presentation, b: &Slide, a: &
                     let z = keys.get(&s.id).cloned().unwrap_or_else(|| between(None, None, space));
                     out.writes.push(PlannedWrite::PutShape { slide, parent, z, shape: Box::new(s.clone()) });
                 }
-                Some((sb, _)) => {
+                Some((sb, was)) => {
+                    // Grouped or ungrouped: the shape's new parent on this slide (lane D0).
+                    if *was != parent {
+                        let p = parent.map_or(0, |p| p.0);
+                        out.writes.push(PlannedWrite::SetShape { id: s.id, key: crate::schema::PARENT.to_owned(), value: p.into() });
+                    }
                     if let Some(z) = keys.get(&s.id) {
                         out.writes.push(PlannedWrite::SetShape { id: s.id, key: crate::schema::Z.to_owned(), value: z.clone().into() });
                     }

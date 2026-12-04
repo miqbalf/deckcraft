@@ -234,8 +234,14 @@ fn rebuild_into(ctx: &mut RemoteCtx, base: &Presentation, replica: &DeckDoc, t: 
         slides.push(built);
     }
     let same = slides.len() == cur.slides.len() && slides.iter().zip(&cur.slides).all(|(a, b)| Arc::ptr_eq(a, b));
+    // Sections and custom shows follow the slides (lane D0).
+    let (sections, shows) = r.sections(&order);
+    let regroup = sections != cur.sections || shows != cur.custom_shows;
     if !same {
         ctx.set_slides(slides);
+    }
+    if regroup {
+        ctx.set_sections(sections, shows);
     }
     for (id, dead) in deaths {
         if let Err(e) = ctx.delete_shapes(id, &dead) {

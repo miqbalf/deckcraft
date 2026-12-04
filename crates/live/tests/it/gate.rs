@@ -7,7 +7,7 @@ use craft_live::Access;
 use craft_live::testing::{MemRelay, ROOM};
 use deckcraft_engine::Session;
 use deckcraft_live::gate::{MEDIA, NOT_YET, tables, tables_holding};
-use deckcraft_live::{BaseFile, CLOSED_TEXT, COPY_UNSHARED_TEXT, DeckLive, LiveFail, NOT_YET_TEXT, SECTIONS_TEXT};
+use deckcraft_live::{BaseFile, CLOSED_TEXT, COPY_UNSHARED_TEXT, DeckLive, LiveFail, NOT_YET_TEXT};
 use serde_json::json;
 
 use crate::support::{NAME, Room, add_box, basic, deck_bytes, find, shape_of};
@@ -173,20 +173,6 @@ fn deleting_an_animated_shape_passes_the_net() {
         assert!(s.animations.iter().any(|a| a.shape == m), "peer {i}: the other shape keeps its animation");
     }
     r.assert_converged();
-}
-
-#[test]
-fn slide_moves_in_a_deck_with_sections_say_why() {
-    let bytes = deck_bytes(|s| {
-        s.execute("slide.new", &json!({})).expect("slide");
-        s.execute("section.add", &json!({"name": "Part", "at": 1})).expect("section");
-    });
-    let mut r = Room::new(bytes, 2, 26);
-    assert!(!r.peers[0].doc().sections.is_empty(), "the base has sections");
-    let before = r.peers[0].doc();
-    let got = r.peers[0].run("slide.move", json!({"from": 0, "to": 1}));
-    assert!(got == Err(SECTIONS_TEXT.to_owned()), "refused with the reason: {got:?}");
-    assert!(*r.peers[0].doc() == *before, "the deck is put back");
 }
 
 #[test]

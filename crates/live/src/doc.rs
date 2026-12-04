@@ -26,8 +26,8 @@ use serde_json::Value;
 use crate::order;
 use crate::schema::{
     BACKGROUND, BODY, CLICK, COLOR_MAP, DECORATIVE, DEL, DEL_BY, DESCR, EFFECTS, FILL, GEOM, HIDDEN, HOVER, KEEP, KIND, LAYOUT, LINE, LOCKED, META,
-    META_BASE, NAME, NOTES, PARENT, PH, POS, SHAPE_FIELDS, SHAPES, SHOW_MASTER, SLIDE, SLIDE_FIELDS, SLIDES, STYLE, TEXT, TEXT_BOX, TITLE,
-    TRANSITION, XFRM, Z, hex, id_key, parse_key, unhex32,
+    META_BASE, NAME, NOTES, NOTES_BODY, PARENT, PH, POS, SECTION, SHAPE_FIELDS, SHAPES, SHOW_MASTER, SLIDE, SLIDE_FIELDS, SLIDES, STYLE, TEXT,
+    TEXT_BOX, TITLE, TRANSITION, XFRM, Z, hex, id_key, parse_key, unhex32,
 };
 use crate::text::{TextOp, apply_ops, read_body, write_body};
 
@@ -264,6 +264,7 @@ pub(crate) fn slide_values(s: &Slide) -> Vec<(&'static str, Value)> {
     put(COLOR_MAP, json(&s.color_map));
     put(HIDDEN, json(&s.hidden));
     put(NAME, json(&s.name));
+    put(NOTES_BODY, json(&BodyKey { body: s.notes.body.clone(), list_style: s.notes.list_style.clone() }));
     put(SHOW_MASTER, json(&s.show_master_shapes));
     put(TRANSITION, json(&s.transition));
     out
@@ -279,8 +280,16 @@ pub(crate) fn apply_slide_field(s: &mut Slide, key: &str, v: &Value) -> bool {
         COLOR_MAP => set(&mut s.color_map, v),
         HIDDEN => set(&mut s.hidden, v),
         NAME => set(&mut s.name, v),
+        NOTES_BODY => de::<BodyKey>(v)
+            .map(|k| {
+                s.notes.body = k.body;
+                s.notes.list_style = k.list_style;
+            })
+            .is_some(),
         SHOW_MASTER => set(&mut s.show_master_shapes, v),
         TRANSITION => set(&mut s.transition, v),
+        // Not a field of the slide: read for the deck's sections (`crate::sections`).
+        SECTION => de::<u32>(v).is_some(),
         _ => false,
     }
 }

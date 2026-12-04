@@ -4,9 +4,13 @@
 //! touches an unshared part on some decks).
 //!
 //! Everything outside slides' and shapes' shared keys and their text is compared: the
-//! presentation's own parts, and per slide its animations, comments, tags, kept XML and the notes'
-//! body properties; per shape its `keep` part, its parent, a `kind` change of a table, chart,
-//! media, picture, ink, 3-D model or opaque shape, and a new shape of those kinds. The animation
+//! presentation's own parts, and per slide its animations, comments, tags and kept XML; per shape
+//! its `keep` part, a move to another slide, a `kind` change of a table, chart, ink, 3-D model or
+//! opaque shape, and a new shape of those kinds. A picture's or a video's `kind` may change, and
+//! a new picture, video or audio shape may come, when every media item it names is already in
+//! the deck (lane D0): the bytes are the base's on every peer. A shape may change its parent on
+//! its slide (group and ungroup). Sections and custom shows may change as the slide commands
+//! change them ([`crate::sections`]). The animation
 //! changes the delete routine makes for the shapes an edit deleted are allowed (Ruling D7): they
 //! are compared against the routine's real output. A copied slide or shape that carries
 //! animations or comments is refused with [`COPY_UNSHARED_TEXT`] (Ruling D15).
@@ -14,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use deckcraft_model::{MediaItem, Presentation, Shape, ShapeId, ShapeKind, Slide, SlideId};
+use deckcraft_model::{MediaId, MediaItem, Presentation, Shape, ShapeId, ShapeKind, Slide, SlideId};
 
 use crate::gate::{MEDIA_TEXT, NOT_YET_TEXT};
 
@@ -59,7 +63,7 @@ pub fn unshared(before: &Presentation, after: &Presentation) -> Option<&'static 
     if !outside_slides {
         return Some(NOT_YET_TEXT);
     }
-    if before.sections != after.sections || before.custom_shows != after.custom_shows {
+    if (before.sections != after.sections || before.custom_shows != after.custom_shows) && !crate::sections::shared_change(before, after) {
         return Some(SECTIONS_TEXT);
     }
     let earlier: HashMap<SlideId, &Arc<Slide>> = before.slides.iter().map(|s| (s.id, s)).collect();
@@ -98,6 +102,32 @@ fn media_kind(k: &ShapeKind) -> bool {
     matches!(k, ShapeKind::Picture { .. } | ShapeKind::Media(_) | ShapeKind::Model3d { .. })
 }
 
+/// The media items a picture, video, audio or 3-D model shape names.
+fn media_named(k: &ShapeKind) -> Vec<MediaId> {
+    match k {
+        ShapeKind::Picture { fill } => std::iter::once(fill.media).chain(fill.artistic.as_ref().map(|a| a.original)).collect(),
+        ShapeKind::Media(m) => std::iter::once(m.media).chain(m.poster).collect(),
+        ShapeKind::Model3d { media, poster } => std::iter::once(*media).chain(*poster).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A media kind whose every media item is in `before`'s deck: shared as its one `kind` key, the
+/// bytes being the base's on every peer (lane D0).
+fn media_in_deck(before: &Presentation, k: &ShapeKind) -> bool {
+    media_kind(k) && media_named(k).iter().all(|id| before.media.iter().any(|m| m.id == *id))
+}
+
+/// A `kind` change the room shares: none of a fixed kind, except a picture staying a picture or
+/// a video or audio staying one (crop, corrections, colour, playback) on media in the deck.
+fn kind_change_shared(before: &Presentation, b: &ShapeKind, a: &ShapeKind) -> bool {
+    if b == a || !(fixed_kind(b) || fixed_kind(a)) {
+        return true;
+    }
+    let same_variant = matches!((b, a), (ShapeKind::Picture { .. }, ShapeKind::Picture { .. }) | (ShapeKind::Media(_), ShapeKind::Media(_)));
+    same_variant && media_in_deck(before, a)
+}
+
 /// Every shape of a slide's tree with its parent.
 fn tree(s: &Slide) -> HashMap<ShapeId, (&Shape, Option<ShapeId>)> {
     fn rec<'a>(out: &mut HashMap<ShapeId, (&'a Shape, Option<ShapeId>)>, shapes: &'a [Shape], parent: Option<ShapeId>, depth: usize) {
@@ -129,7 +159,7 @@ fn all_ids<'a>(p: &Presentation, cache: &'a mut Option<HashSet<ShapeId>>) -> &'a
 
 /// A shape new to its slide: of a kind M1 does not share, or come from another slide.
 fn new_shape(before: &Presentation, s: &Shape, everywhere: &mut Option<HashSet<ShapeId>>) -> Option<&'static str> {
-    if fixed_kind(&s.kind) {
+    if fixed_kind(&s.kind) && !media_in_deck(before, &s.kind) {
         return Some(if media_kind(&s.kind) { MEDIA_TEXT } else { NOT_YET_TEXT });
     }
     // Moved from another slide under the same id: a re-parent across slides.
@@ -159,17 +189,15 @@ fn changed_slide(before: &Presentation, b: &Arc<Slide>, a: &Slide, everywhere: &
     if b.comments != a.comments || b.tags != a.tags || b.raw_ext != a.raw_ext {
         return Some(NOT_YET_TEXT);
     }
-    if b.notes.body != a.notes.body || b.notes.list_style != a.notes.list_style {
-        return Some(NOT_YET_TEXT);
-    }
     let (tb, ta) = (tree(b), tree(a));
-    for (id, (sa, pa)) in &ta {
+    for (id, (sa, _)) in &ta {
         match tb.get(id) {
-            Some((sb, pb)) => {
-                if pb != pa || sb.tags != sa.tags || sb.raw_ext != sa.raw_ext || sb.diagram != sa.diagram {
+            Some((sb, _)) => {
+                // A new parent on the same slide (group, ungroup) is the shape's `parent` key.
+                if sb.tags != sa.tags || sb.raw_ext != sa.raw_ext || sb.diagram != sa.diagram {
                     return Some(NOT_YET_TEXT);
                 }
-                if (fixed_kind(&sb.kind) || fixed_kind(&sa.kind)) && sb.kind != sa.kind {
+                if !kind_change_shared(before, &sb.kind, &sa.kind) {
                     return Some(NOT_YET_TEXT);
                 }
                 // A text body is never removed live (there is no write for it).

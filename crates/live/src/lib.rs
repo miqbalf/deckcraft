@@ -20,6 +20,7 @@ pub mod order;
 pub mod presence;
 mod remote;
 pub mod schema;
+pub mod sections;
 pub mod seed;
 pub mod session;
 pub mod split;

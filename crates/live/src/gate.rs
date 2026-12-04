@@ -1,13 +1,15 @@
 //! The command gate while editing live. Every registered command id is in exactly one table:
 //!
 //! - [`FREE`]: changes what the room shares (text, shape geometry and look, shapes, z-order,
-//!   slides); runs now and is shared as free writes.
+//!   slides, grouping, crop and corrections of pictures in the deck, playback of video and audio
+//!   in the deck, speaker notes, slides of a deck with sections); runs now and is shared as free
+//!   writes.
 //! - [`LOCAL`]: changes nothing shared (selection, navigation, view, find, slide show, export,
 //!   playback, queries, other windows and files).
 //! - [`HISTORY`]: `edit.undo` and `edit.redo`, owned by the live layer.
-//! - [`NOT_YET`]: shares something M1 does not (design, masters, animations, comments, tables,
-//!   charts, SmartArt, grouping, sections, guides, picture adjustments, save and revert, which
-//!   the worker does); refused with [`NOT_YET_TEXT`].
+//! - [`NOT_YET`]: shares something the room does not yet (design, masters, animations, comments,
+//!   tables, charts, SmartArt, the sections themselves, guides, picture edits that make a new
+//!   picture, ink, save and revert, which the worker does); refused with [`NOT_YET_TEXT`].
 //! - [`MEDIA`]: adds pictures, video or audio (Ruling D14); refused with [`MEDIA_TEXT`].
 //!
 //! An id in no table (a command added later) is refused like [`NOT_YET`]. A test checks the
@@ -68,12 +70,14 @@ pub const FREE: &[&str] = &[
     "arrange.distribute",
     "arrange.flipHorizontal",
     "arrange.flipVertical",
+    "arrange.group",
     "arrange.nudge",
     "arrange.reorder",
     "arrange.rotateLeft",
     "arrange.rotateRight",
     "arrange.sendBackward",
     "arrange.sendToBack",
+    "arrange.ungroup",
     "design.background",
     "design.hideBackgroundGraphics",
     "edit.cut",
@@ -133,7 +137,13 @@ pub const FREE: &[&str] = &[
     "insert.symbol",
     "insert.textBox",
     "insert.wordArt",
+    "media.options",
+    "picture.adjust",
+    "picture.crop",
+    "picture.recolor",
+    "picture.reset",
     "picture.style",
+    "picture.transparentColor",
     "review.replaceWord",
     "review.spellingChange",
     "selection.hideAll",
@@ -155,6 +165,7 @@ pub const FREE: &[&str] = &[
     "shape.insert",
     "shape.line",
     "shape.lock",
+    "shape.merge",
     "shape.move",
     "shape.moveHandle",
     "shape.movePoint",
@@ -171,6 +182,7 @@ pub const FREE: &[&str] = &[
     "shape.visible",
     "slide.delete",
     "slide.duplicate",
+    "slide.fromOutline",
     "slide.hide",
     "slide.layout",
     "slide.move",
@@ -292,9 +304,7 @@ pub const NOT_YET: &[&str] = &[
     "animation.remove",
     "animation.set",
     "animation.timing",
-    "arrange.group",
     "arrange.regroup",
-    "arrange.ungroup",
     "chart.data",
     "chart.options",
     "chart.type",
@@ -332,16 +342,10 @@ pub const NOT_YET: &[&str] = &[
     "master.placeholders",
     "master.preserve",
     "master.renameLayout",
-    "media.options",
     "notes.placeholders",
-    "picture.adjust",
     "picture.artisticEffect",
     "picture.compress",
-    "picture.crop",
-    "picture.recolor",
     "picture.removeBackground",
-    "picture.reset",
-    "picture.transparentColor",
     "review.accept",
     "review.compare",
     "review.endCompare",
@@ -351,10 +355,8 @@ pub const NOT_YET: &[&str] = &[
     "section.remove",
     "section.removeAll",
     "section.rename",
-    "shape.merge",
     "show.customShow",
     "show.setup",
-    "slide.fromOutline",
     "slide.reuse",
     "smartArt.addNode",
     "smartArt.colors",

@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use craft_collab::{LiveError, Replica};
 use deckcraft_model::text::{Paragraph, TextBody};
-use deckcraft_model::{LayoutId, Presentation, Shape, ShapeId, ShapeKind, Slide, SlideId};
+use deckcraft_model::{CustomShow, LayoutId, Presentation, Section, Shape, ShapeId, ShapeKind, Slide, SlideId};
+use serde_json::Value;
 
 use crate::doc::{DeckDoc, ShapeEntry, TextTarget, apply_shape_field, apply_slide_field, tree_in};
-use crate::schema::{BODY, LAYOUT, PARENT, POS, SLIDE, Z};
+use crate::schema::{BODY, LAYOUT, PARENT, POS, SECTION, SLIDE, Z};
 
 /// The deck for `state` over `base`: equal for equal (base, state) on every target.
 pub fn deck_from_state(base: &Presentation, state: &[u8]) -> Result<Presentation, LiveError> {
@@ -59,6 +60,7 @@ pub fn deck_from_doc(base: &Presentation, doc: &DeckDoc) -> Presentation {
     let mut out = base.clone();
     let r = Rebuild::new(base, doc);
     let order = r.order();
+    (out.sections, out.custom_shows) = r.sections(&order);
     let all: BTreeSet<SlideId> = order.iter().copied().collect();
     let shapes = r.entries_on(&all);
     let mut slides = Vec::new();
@@ -80,12 +82,13 @@ pub fn deck_from_doc(base: &Presentation, doc: &DeckDoc) -> Presentation {
 /// The pieces of [`deck_from_doc`], so a remote change can rebuild only the slides it touched.
 pub(crate) struct Rebuild<'a> {
     b: Base<'a>,
+    base: &'a Presentation,
     doc: &'a DeckDoc,
 }
 
 impl<'a> Rebuild<'a> {
     pub(crate) fn new(base: &'a Presentation, doc: &'a DeckDoc) -> Rebuild<'a> {
-        Rebuild { b: Base::of(base), doc }
+        Rebuild { b: Base::of(base), base, doc }
     }
 
     /// The live slides in order, a junk `pos` read as the base's.
@@ -102,6 +105,14 @@ impl<'a> Rebuild<'a> {
             }
         }
         crate::order::order(order)
+    }
+
+    /// The deck's sections and custom shows with the live slides `order` ([`crate::sections`]).
+    pub(crate) fn sections(&self, order: &[SlideId]) -> (Vec<Section>, Vec<CustomShow>) {
+        let base = self.base;
+        crate::sections::derive(base, order, |id| {
+            self.doc.slide(id).and_then(|e| e.fields.get(SECTION).and_then(Value::as_u64)).and_then(|i| usize::try_from(i).ok())
+        })
     }
 
     /// The slide a shape entry is on, a junk `slide` read as the base's.

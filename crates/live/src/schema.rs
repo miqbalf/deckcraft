@@ -5,7 +5,8 @@
 //! "meta"    YMap   "base": sha256 hex of the base bytes
 //! "slides"  YMap   slide id (base 36) -> YMap:
 //!     "pos" order key, "del", "delBy", "layout", "hidden", "name", "transition", "background",
-//!     "colorMap", "showMaster", "notes" (YText)
+//!     "colorMap", "showMaster", "notes" (YText), "notesBody" (the notes' BodyProps and list style),
+//!     "section" (the index of the presentation section the slide is in; -1 for none)
 //! "shapes"  YMap   shape id (base 36) -> YMap:
 //!     "slide", "parent" (0 at slide level), "z" order key among siblings, "del", "delBy", "kind"
 //!     (a group's without its children), "xfrm", "geom", "ph", "fill", "line", "effects", "style",
@@ -38,6 +39,8 @@ pub const BACKGROUND: &str = "background";
 pub const COLOR_MAP: &str = "colorMap";
 pub const SHOW_MASTER: &str = "showMaster";
 pub const NOTES: &str = "notes";
+pub const NOTES_BODY: &str = "notesBody";
+pub const SECTION: &str = "section";
 
 pub const SLIDE: &str = "slide";
 pub const PARENT: &str = "parent";
@@ -62,7 +65,9 @@ pub const TEXT: &str = "text";
 pub const KEEP: &str = "keep";
 
 /// A slide's latest-wins JSON keys (everything but `pos`, `del`, `delBy`, `layout` and `notes`).
-pub const SLIDE_FIELDS: [&str; 6] = [BACKGROUND, COLOR_MAP, HIDDEN, NAME, SHOW_MASTER, TRANSITION];
+/// `section` is not a field of the slide: the rebuild reads it for the deck's sections
+/// ([`crate::sections`]).
+pub const SLIDE_FIELDS: [&str; 8] = [BACKGROUND, COLOR_MAP, HIDDEN, NAME, NOTES_BODY, SECTION, SHOW_MASTER, TRANSITION];
 /// A shape's latest-wins JSON keys (everything but `slide`, `parent`, `z`, `del`, `delBy` and
 /// `text`).
 pub const SHAPE_FIELDS: [&str; 19] =

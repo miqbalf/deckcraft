@@ -14,5 +14,6 @@ mod support;
 mod text;
 mod tomb;
 mod trace;
+mod unblock;
 mod undo;
 mod wire;
