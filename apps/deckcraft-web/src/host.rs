@@ -56,7 +56,7 @@
 //!   so there is no join.
 //! - It then connects to the relay on the page's own host only ([`crate::live_ticket::same_host`])
 //!   over the page's `socket.io-client` (`craft-collab`'s `WebHub`), announcing the
-//!   `deckcraft/1_<build>` schema, and starts `DeckLive` on the file with the URL's hash and the
+//!   `deckcraft/2_<build>` schema, and starts `DeckLive` on the file with the URL's hash and the
 //!   ticket's access (a ticket without the update bit joins read-only), on the page's clock. If
 //!   the fetch, the connect or the start fails, the window says why and the next `live` tries
 //!   again ([`crate::live_ticket::Joining`]).

@@ -88,21 +88,31 @@ pub const UPDATE_BUDGET: usize = 640 * 1024;
 /// written live (group, ungroup), sections and custom shows derived by the rebuild.
 pub const SCHEMA_REV: u32 = 2;
 
+/// The literal start of this revision's schema string, `deckcraft/<SCHEMA_REV>_`. The release
+/// workflow greps the desktop binaries for it (`.github/workflows/udincraft-release.yml`), so it
+/// stays a literal in the binary: change it together with [`SCHEMA_REV`] and the workflow (unit
+/// tests check all three agree).
+pub const SCHEMA_PREFIX: &str = "deckcraft/2_";
+
 /// The relay's schema string for this build: `deckcraft/<SCHEMA_REV>_<build>` (Ruling D1).
 /// `<build>` is the compile-time `DECKCRAFT_LIVE_BUILD` (ASCII letters and digits, at most 40),
 /// else the crate version, so a room never mixes schema revisions or builds.
 #[must_use]
 pub fn schema() -> String {
-    schema_for(SCHEMA_REV)
+    format!("{SCHEMA_PREFIX}{}", build())
 }
 
 /// The schema string of revision `rev` for this build (an earlier revision is what a build
 /// before it sends; tests use it).
 #[must_use]
 pub fn schema_for(rev: u32) -> String {
+    if rev == SCHEMA_REV { schema() } else { format!("deckcraft/{rev}_{}", build()) }
+}
+
+/// The `<build>` part of the schema string.
+fn build() -> String {
     let build: String = option_env!("DECKCRAFT_LIVE_BUILD").unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).take(40).collect();
-    let build = if build.is_empty() { env!("CARGO_PKG_VERSION").to_owned() } else { build };
-    format!("deckcraft/{rev}_{build}")
+    if build.is_empty() { env!("CARGO_PKG_VERSION").to_owned() } else { build }
 }
 
 /// An id as a map key: lowercase base 36.
