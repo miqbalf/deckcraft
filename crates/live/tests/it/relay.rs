@@ -23,7 +23,8 @@ use craft_collab::native::NativeHub;
 use craft_collab::{Hub, Replica};
 use craft_live::{Access, LiveStatus, SERVICE_UID, SaveEvent};
 use deckcraft_engine::{PointerKind, Session};
-use deckcraft_live::{BaseFile, DeckLive, deck_from_state, schema};
+use deckcraft_live::schema::schema_for;
+use deckcraft_live::{BaseFile, DeckLive, SCHEMA_REV, deck_from_state, schema};
 use deckcraft_model::{Presentation, ShapeId};
 use hmac::digest::KeyInit;
 use hmac::{Hmac, Mac};
@@ -512,4 +513,45 @@ async fn load_five_clients() {
         slowest_lap.as_secs_f64() * 1000.0
     );
     eprintln!("load: replica state size {} bytes (per client {sizes:?}); base file {} bytes", sizes.iter().max().copied().unwrap_or(0), file.len());
+}
+
+/// D0 review C1: a peer built before the schema revision (it names `deckcraft/1_<build>` with the
+/// same live build id) is refused by the relay in a room a D0 peer opened, and never sees the
+/// room's edits; the room goes on.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs relay"]
+async fn a_peer_on_the_old_schema_is_refused() {
+    let (relay, secret, room, file) = setup();
+    let mut cs = vec![Client::join(&relay, &secret, &room, "alice", &file).await];
+    until(&mut cs, 20, "the D0 client Live", all_live).await;
+    let first = find(&cs[0].deck(), "box0");
+    assert!(cs[0].type_at_end(first, " new"), "the D0 client edits");
+    pump_all(&mut cs);
+    let old = schema_for(SCHEMA_REV - 1);
+    assert!(old != schema(), "the old schema string differs");
+    let token = ticket(&secret, &room, "olduser", &format!("olduser-{}", now()));
+    let refused = match NativeHub::connect_as(&relay, &token, None, Some(&old)).await {
+        Err(_) => true,
+        Ok(mut hub) => {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut seen = Vec::new();
+            loop {
+                seen.extend(hub.poll());
+                if seen.iter().any(|m| matches!(m, craft_collab::ServerMsg::Joined { .. })) {
+                    break false;
+                }
+                if seen.iter().any(|m| m.refuses_connection() == Some(craft_collab::REFUSED_SCHEMA)) {
+                    break true;
+                }
+                assert!(Instant::now() < deadline, "the old peer was neither joined nor refused");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    assert!(refused, "the relay refuses the old schema in a D0 room");
+    // The D0 client is still live and a second D0 client joins and sees the edit.
+    cs.push(Client::join(&relay, &secret, &room, "bob", &file).await);
+    until(&mut cs, 20, "both D0 clients Live", all_live).await;
+    converge(&mut cs, "the D0 clients").await;
+    assert!(cs[1].text(first).ends_with(" new"), "the second D0 client has the edit");
 }

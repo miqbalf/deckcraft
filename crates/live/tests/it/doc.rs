@@ -1,4 +1,4 @@
-//! `DeckDoc`: the deckcraft/1 schema, its seed, the rebuild and the split plan (L3).
+//! `DeckDoc`: the deckcraft schema, its seed, the rebuild and the split plan (L3).
 
 use std::sync::Arc;
 

@@ -2,14 +2,14 @@
 //! shared between two peers that end equal, and the shared deck saved as `.pptx` reads back with
 //! the change.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use deckcraft_live::sections::consistent;
 use deckcraft_live::{MEDIA_TEXT, SECTIONS_TEXT};
 use deckcraft_model::{Presentation, Section, Shape, ShapeId, ShapeKind, SlideId};
 use serde_json::json;
 
-use crate::support::{Rng, Room, add_box, basic, deck_bytes, find, seeds_or, shape_of};
+use crate::support::{P, Rng, Room, add_box, basic, deck_bytes, find, seeds_or, shape_of};
 
 /// A 1×1 PNG.
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -239,8 +239,13 @@ fn picture_crop_and_corrections_are_shared_and_saved() {
     r.peers[1].run("picture.reset", json!({"ids": [pic.0]})).expect("reset is shared");
     r.settle();
     r.assert_converged();
-    let ShapeKind::Picture { fill } = &pictures(&r.peers[0].doc())[0].kind else { panic!("picture") };
-    assert!(fill.crop == [0.0; 4] && !fill.adjust.grayscale, "the reset reached the other peer");
+    let reset = |p: &Presentation, what: &str| {
+        let ShapeKind::Picture { fill } = &pictures(p)[0].kind else { panic!("{what}: picture") };
+        assert!(fill.crop == [0.0; 4], "{what}: no crop after the reset");
+        assert!(fill.adjust == deckcraft_model::style::PictureAdjust::default() && fill.alpha.is_none(), "{what}: no corrections after the reset");
+    };
+    reset(&r.peers[0].doc(), "the other peer");
+    reset(&saved(&r.peers[0].rebuilt()), "the saved file");
 }
 
 #[test]
@@ -319,6 +324,26 @@ fn section_names(p: &Presentation) -> Vec<(String, usize)> {
     p.sections.iter().map(|s| (s.name.clone(), s.slides.len())).collect()
 }
 
+/// A slide's texts, the title first: how a slide is told apart across a save (the file numbers
+/// slides anew).
+fn title_of(p: &Presentation, id: SlideId) -> String {
+    p.slides.iter().find(|s| s.id == id).map(|s| texts_of(&s.shapes)).unwrap_or_default()
+}
+
+/// Each section's name and its slides' titles, in order.
+fn section_titles(p: &Presentation) -> Vec<(String, Vec<String>)> {
+    p.sections.iter().map(|s| (s.name.clone(), s.slides.iter().map(|id| title_of(p, *id)).collect())).collect()
+}
+
+/// Each custom show's name and its slides' titles, in order.
+fn show_titles(p: &Presentation) -> Vec<(String, Vec<String>)> {
+    p.custom_shows.iter().map(|s| (s.name.clone(), s.slides.iter().map(|id| title_of(p, *id)).collect())).collect()
+}
+
+fn slide_titles(p: &Presentation) -> Vec<String> {
+    p.slides.iter().map(|s| texts_of(&s.shapes)).collect()
+}
+
 #[test]
 fn slide_actions_in_a_deck_with_sections_are_shared_and_saved() {
     let mut r = Room::new(section_deck(), 2, 180);
@@ -337,7 +362,7 @@ fn slide_actions_in_a_deck_with_sections_are_shared_and_saved() {
     let doc = r.peers[0].doc();
     assert!(consistent(&doc), "sections follow the slides");
     let back = saved(&r.peers[1].rebuilt());
-    assert!(section_names(&back) == section_names(&doc), "the saved file has the sections");
+    assert!(section_titles(&back) == section_titles(&doc), "the saved file has the sections, slide by slide");
     // The file numbers slides anew: compare the slides by their titles, in order.
     let titles = |p: &Presentation| -> Vec<String> { p.slides.iter().map(|s| texts_of(&s.shapes)).collect() };
     assert!(titles(&back) == titles(&doc), "and the slides in order");
@@ -363,7 +388,7 @@ fn concurrent_slide_moves_across_sections_keep_sections_whole() {
         assert!(consistent(&doc), "each section is one run in deck order (seed {seed}): {:?}", doc.sections);
         assert!(doc.slides.len() == 5, "every slide once (seed {seed})");
         let back = saved(&r.peers[2].rebuilt());
-        assert!(section_names(&back) == section_names(&doc), "the saved file has the sections (seed {seed})");
+        assert!(section_titles(&back) == section_titles(&doc), "the saved file has the sections, slide by slide (seed {seed})");
     }
 }
 
@@ -383,30 +408,43 @@ fn custom_shows_lose_a_deleted_slide_and_get_it_back() {
     r.settle();
     r.assert_converged();
     assert!(!r.peers[1].doc().custom_shows[0].slides.contains(&gone), "the show lost the slide");
-    assert!(saved(&r.peers[1].rebuilt()).custom_shows[0].slides.len() == 1, "and is saved so");
+    let doc = r.peers[1].doc();
+    assert!(show_titles(&saved(&r.peers[1].rebuilt())) == show_titles(&doc), "and is saved so, slide by slide");
     r.peers[0].run("edit.undo", json!({})).expect("undo");
     r.settle();
     r.assert_converged();
     assert!(r.peers[1].doc().custom_shows == shows, "the slide is back in the show");
+    let doc = r.peers[1].doc();
+    assert!(show_titles(&saved(&r.peers[1].rebuilt())) == show_titles(&doc), "and saved");
 }
 
 #[test]
 fn slides_in_a_deck_with_inconsistent_sections_are_still_refused() {
-    // A section list that leaves a slide out: nothing can be derived from it, so slide changes
-    // stay refused, with the reason.
-    let mut p = deckcraft_pptx::import(&basic()).expect("open");
-    let first = p.slides[0].id;
-    p.sections = vec![Section { name: "Only one".into(), slides: vec![first] }];
-    let bytes = deckcraft_pptx::export(&p).expect("save");
+    // The reader puts a file's sections in deck order, so a room never opens with inconsistent
+    // ones; the net still refuses a slide change on such a deck (an engine or a reader that
+    // leaves them so), with the reason. Checked on the net itself, on decks made in memory.
+    let mut before = deckcraft_pptx::import(&basic()).expect("open");
+    let ids: Vec<SlideId> = before.slides.iter().map(|s| s.id).collect();
+    before.sections = vec![Section { name: "Late".into(), slides: vec![ids[2]] }, Section { name: "Early".into(), slides: vec![ids[0], ids[1]] }];
+    assert!(!consistent(&before), "the sections are out of deck order");
+    let mut after = before.clone();
+    after.slides.swap(0, 1);
+    after.sections[1].slides.swap(0, 1);
+    assert!(deckcraft_live::unshared(&before, &after) == Some(SECTIONS_TEXT), "a slide move there is refused with the reason");
+    // A consistent deck takes the same move.
+    let mut ok_before = before.clone();
+    ok_before.sections = vec![Section { name: "Early".into(), slides: vec![ids[0], ids[1]] }, Section { name: "Late".into(), slides: vec![ids[2]] }];
+    let mut ok_after = ok_before.clone();
+    ok_after.slides.swap(0, 1);
+    ok_after.sections[0].slides.swap(0, 1);
+    assert!(deckcraft_live::unshared(&ok_before, &ok_after).is_none(), "the same move in a consistent deck is shared");
+    // And the reader's repair, end to end: such a file opens consistent, and moves are shared.
+    let bytes = deckcraft_pptx::export(&before).expect("save");
     let mut r = Room::new(bytes, 2, 201);
-    if r.peers[0].doc().sections.len() != 1 || consistent(&r.peers[0].doc()) {
-        // The reader repaired the list: nothing to check here.
-        return;
-    }
-    let before = r.peers[0].doc();
-    let got = r.peers[0].run("slide.new", json!({"layout": "titleOnly", "at": 1}));
-    assert!(got == Err(SECTIONS_TEXT.to_owned()), "refused with the reason: {got:?}");
-    assert!(*r.peers[0].doc() == *before, "the deck is put back");
+    assert!(consistent(&r.peers[0].doc()), "the reader put the sections in order");
+    r.peers[0].run("slide.move", json!({"from": 0, "to": 2})).expect("shared");
+    r.settle();
+    r.assert_converged();
 }
 
 // ---- Slides from an outline, merge shapes ----
@@ -420,7 +458,11 @@ fn slides_from_an_outline_are_shared_and_saved() {
     r.assert_converged();
     let doc = r.peers[1].doc();
     assert!(doc.slides.len() == 6 && consistent(&doc), "two new slides, in a section");
-    assert!(saved(&r.peers[1].rebuilt()).slides.len() == 6, "and saved");
+    let titles = slide_titles(&doc);
+    assert!(titles.iter().any(|t| t.starts_with("Alpha")) && titles.iter().any(|t| t.starts_with("Beta")), "the outline's slides: {titles:?}");
+    let back = saved(&r.peers[1].rebuilt());
+    assert!(slide_titles(&back) == titles, "the saved file has the same slides in order");
+    assert!(section_titles(&back) == section_titles(&doc), "in the same sections");
 }
 
 #[test]
@@ -434,17 +476,188 @@ fn merge_shapes_is_shared_and_saved() {
     r.assert_converged();
     let doc = r.peers[1].doc();
     assert!(shape_of(&doc, a).is_none() && shape_of(&doc, b).is_none(), "the operands went");
+    let merged: Vec<&Shape> = doc.slides[0].shapes.iter().filter(|s| s.name.starts_with("Freeform")).collect();
+    assert!(merged.len() == 1, "one merged shape");
     let back = saved(&r.peers[1].rebuilt());
-    assert!(back.slides[0].shapes.len() == doc.slides[0].shapes.len(), "the saved slide has the merged shape");
+    let saved_merged: Vec<&Shape> = back.slides[0].shapes.iter().filter(|s| s.name.starts_with("Freeform")).collect();
+    assert!(saved_merged.len() == 1, "the saved slide has the merged shape");
+    let (m, b) = (merged[0], saved_merged[0]);
+    // The writer stores path points in whole EMUs, so the outline compares by its shape, not bit for bit.
+    let paths = |g: &deckcraft_model::Geom| match g {
+        deckcraft_model::Geom::Custom { paths } => Some(paths.len()),
+        deckcraft_model::Geom::Preset { .. } => None,
+    };
+    assert!(paths(&m.geom).is_some() && paths(&b.geom) == paths(&m.geom), "with its outline: {:?} against {:?}", paths(&b.geom), paths(&m.geom));
+    let (x, y) = (m.xfrm.expect("placed"), b.xfrm.expect("placed"));
+    assert!((x.x - y.x).abs() < 0.01 && (x.y - y.y).abs() < 0.01 && (x.w - y.w).abs() < 0.01 && (x.h - y.h).abs() < 0.01, "and its box");
+    assert!(b.text.as_ref().map(|t| t.text()) == m.text.as_ref().map(|t| t.text()), "and its text");
+}
+
+// ---- Review fixes (D0 review C1, I1, I2) ----
+
+#[test]
+fn the_schema_revision_keeps_older_builds_out_of_d0_rooms() {
+    use deckcraft_live::schema::{SCHEMA_REV, schema, schema_for};
+    assert!(SCHEMA_REV >= 2, "lane D0 raised the schema revision");
+    assert!(schema().starts_with(&format!("deckcraft/{SCHEMA_REV}_")), "the room schema names the revision: {}", schema());
+    assert!(schema() != schema_for(1), "a build before D0 names another schema, so the relay refuses it in a D0 room");
+    assert!(schema_for(1).starts_with("deckcraft/1_"), "the old string is what 0.19.0 sends");
+}
+
+/// Each slide's section index by its title.
+fn section_by_title(p: &Presentation) -> BTreeMap<String, usize> {
+    p.sections.iter().enumerate().flat_map(|(i, s)| s.slides.iter().map(move |id| (title_of(p, *id), i))).collect()
+}
+
+#[test]
+fn concurrent_moves_of_one_slide_put_it_in_the_winning_moves_section() {
+    // `[one two | three four]`: three peers move "two" to the front, the end and the middle at
+    // once. Whichever place wins, "two" is in the section that place gives it (the section of the
+    // slide before it, the first at the front), and every other slide stays where it was.
+    for seed in seeds_or(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
+        let mut r = Room::new(section_deck(), 3, 400 + seed);
+        let base = section_by_title(&r.peers[0].doc());
+        let two = r.peers[0].doc().slides[1].id;
+        let name = title_of(&r.peers[0].doc(), two);
+        r.peers[0].run("slide.move", json!({"from": 1, "to": 0})).expect("to the front");
+        r.peers[1].run("slide.move", json!({"from": 1, "to": 3})).expect("to the end");
+        r.peers[2].run("slide.move", json!({"from": 1, "to": 2})).expect("into Part B");
+        r.settle();
+        r.assert_converged();
+        let doc = r.peers[0].doc();
+        let at = doc.slides.iter().position(|s| s.id == two).expect("the slide");
+        let want = if at == 0 { 0 } else { doc.section_of(doc.slides[at - 1].id).expect("a section") };
+        let now = section_by_title(&doc);
+        assert!(now[&name] == want, "the moved slide is in its place's section (seed {seed}): {:?}", section_titles(&doc));
+        for (t, i) in &base {
+            if *t != name {
+                assert!(now[t] == *i, "{t} stays in its section (seed {seed}): {:?}", section_titles(&doc));
+            }
+        }
+        assert!(section_titles(&saved(&r.peers[1].rebuilt())) == section_titles(&doc), "the saved file agrees (seed {seed})");
+    }
+}
+
+/// The groups of `p` with no child.
+fn empty_groups(p: &Presentation) -> usize {
+    let mut n = 0;
+    for s in &p.slides {
+        deckcraft_model::walk(&s.shapes, &mut |sh, _| n += usize::from(sh.is_group() && sh.children().is_empty()));
+    }
+    n
+}
+
+#[test]
+fn the_same_shapes_grouped_twice_at_once_leave_one_group() {
+    for seed in seeds_or(&[1, 2, 3, 4, 5, 6]) {
+        let mut r = Room::new(basic(), 2, 420 + seed);
+        let doc = r.peers[0].doc();
+        let (a, b) = (find(&doc, "alpha"), find(&doc, "beta"));
+        r.peers[0].run("arrange.group", json!({"ids": [a.0, b.0]})).expect("group");
+        r.peers[1].run("arrange.group", json!({"ids": [a.0, b.0]})).expect("group");
+        r.settle();
+        r.assert_converged();
+        let doc = r.peers[1].doc();
+        assert!(groups(&doc) == vec![vec!["alpha".to_owned(), "beta".to_owned()]], "one group with both shapes (seed {seed}): {:?}", groups(&doc));
+        assert!(empty_groups(&doc) == 0, "no empty group left (seed {seed})");
+        let back = saved(&r.peers[0].rebuilt());
+        assert!(groups(&back) == groups(&doc) && empty_groups(&back) == 0, "the saved file agrees (seed {seed})");
+        // Undo on the peer whose group lost: nothing breaks, the room still agrees.
+        r.peers[0].run("edit.undo", json!({})).expect("undo");
+        r.peers[1].run("edit.undo", json!({})).expect("undo");
+        r.settle();
+        r.assert_converged();
+        assert!(empty_groups(&r.peers[0].doc()) == 0, "no empty group after the undos (seed {seed})");
+    }
 }
 
 // ---- A seeded mix of the new commands with the old ones ----
 
+/// The commands of lane D0 the mix must run at least once over its seeds.
+const NEW: [&str; 10] = [
+    "arrange.group",
+    "arrange.ungroup",
+    "picture.crop",
+    "picture.adjust",
+    "picture.recolor",
+    "slide.notes",
+    "shape.merge",
+    "slide.duplicate",
+    "slide.move",
+    "slide.new",
+];
+
+/// One random command on a random slide of `p`'s deck: its name and whether it ran.
+fn step(p: &mut P, rng: &mut Rng) -> (&'static str, bool) {
+    let doc = p.doc();
+    let k = if rng.chance(50) { 0 } else { rng.below(doc.slides.len()) };
+    let _ = p.run("text.exit", json!({}));
+    let _ = p.run("slide.go", json!({"index": k}));
+    let Some(slide) = doc.slides.get(k).cloned() else { return ("none", false) };
+    let top: Vec<ShapeId> = slide.shapes.iter().map(|x| x.id).collect();
+    let plain: Vec<ShapeId> = slide.shapes.iter().filter(|x| matches!(x.kind, ShapeKind::Shape) && !x.is_line()).map(|x| x.id).collect();
+    let pics: Vec<ShapeId> = slide.shapes.iter().filter(|x| matches!(x.kind, ShapeKind::Picture { .. })).map(|x| x.id).collect();
+    let pick = |v: &[ShapeId], rng: &mut Rng| v.get(rng.below(v.len())).copied();
+    let two = |v: &[ShapeId], rng: &mut Rng| match (pick(v, rng), pick(v, rng)) {
+        (Some(x), Some(y)) if x != y => Some((x, y)),
+        _ => None,
+    };
+    let mut run = |name: &'static str, params: serde_json::Value| (name, p.run(name, params).is_ok());
+    match rng.below(15) {
+        0 | 1 => match two(&top, rng) {
+            Some((x, y)) => run("arrange.group", json!({"ids": [x.0, y.0]})),
+            None => ("arrange.group", false),
+        },
+        2 => match slide.shapes.iter().find(|s| s.is_group()) {
+            Some(g) => run("arrange.ungroup", json!({"ids": [g.id.0]})),
+            None => ("arrange.ungroup", false),
+        },
+        3 => match pick(&pics, rng) {
+            Some(x) => run("picture.crop", json!({"ids": [x.0], "left": rng.below(4) as f64 / 10.0})),
+            None => ("picture.crop", false),
+        },
+        4 => match pick(&pics, rng) {
+            Some(x) => run("picture.adjust", json!({"ids": [x.0], "brightness": rng.below(10) as f64 / 10.0})),
+            None => ("picture.adjust", false),
+        },
+        5 => match pick(&pics, rng) {
+            Some(x) => {
+                let preset = ["grayscale", "sepia", "none"][rng.below(3)];
+                run("picture.recolor", json!({"ids": [x.0], "preset": preset}))
+            }
+            None => ("picture.recolor", false),
+        },
+        6 => {
+            let mut body = serde_json::to_value(&slide.notes).unwrap_or_default();
+            body["body"]["insetL"] = json!(rng.below(40) as f64);
+            body["paragraphs"] = json!([{"runs": [{"text": format!("note {}", rng.below(100))}]}]);
+            run("slide.notes", json!({"index": k, "body": body}))
+        }
+        7 => match two(&plain, rng) {
+            Some((x, y)) => run("shape.merge", json!({"op": "union", "ids": [x.0, y.0]})),
+            None => ("shape.merge", false),
+        },
+        8 => run("slide.duplicate", json!({"index": k})),
+        9 => run("slide.move", json!({"from": k, "to": rng.below(doc.slides.len())})),
+        10 => run("slide.new", json!({"layout": "titleOnly", "title": format!("n{}", rng.below(1000))})),
+        11 if doc.slides.len() > 3 => run("slide.delete", json!({"index": k})),
+        12 => match pick(&top, rng) {
+            Some(x) => run("shape.move", json!({"ids": [x.0], "dx": 10.0})),
+            None => ("shape.move", false),
+        },
+        13 => run("edit.undo", json!({})),
+        _ => match pick(&top, rng) {
+            Some(x) => run("edit.delete", json!({"ids": [x.0]})),
+            None => ("edit.delete", false),
+        },
+    }
+}
+
 #[test]
-fn random_groups_pictures_and_section_moves_converge() {
+fn random_mix_of_the_new_commands_converges_under_delivery_faults() {
     let base = deck_bytes(|s| {
         add_box(s, "a", [40.0, 40.0, 120.0, 60.0]);
-        add_box(s, "b", [200.0, 40.0, 120.0, 60.0]);
+        add_box(s, "b", [100.0, 60.0, 120.0, 60.0]);
         add_box(s, "c", [40.0, 200.0, 120.0, 60.0]);
         s.execute("insert.picture", &json!({"data": PNG, "name": "dot.png", "rect": [400.0, 200.0, 100.0, 100.0]})).expect("picture");
         for t in ["two", "three", "four"] {
@@ -453,64 +666,140 @@ fn random_groups_pictures_and_section_moves_converge() {
         s.execute("section.add", &json!({"name": "Back", "at": 2})).expect("section");
         s.execute("slide.go", &json!({"index": 0})).expect("go");
     });
-    for seed in seeds_or(&[1, 2, 3, 4]) {
+    let mut ran: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut faults = (0usize, 0usize);
+    for seed in seeds_or(&[1, 2, 3, 4, 5, 6, 7, 8]) {
         let mut r = Room::new(base.clone(), 3, 300 + seed);
         let mut rng = Rng(seed);
-        for _round in 0..12 {
-            for p in &mut r.peers {
-                let doc = p.doc();
-                let k = rng.below(doc.slides.len());
-                let top: Vec<ShapeId> = doc.slides.get(k).map(|s| s.shapes.iter().map(|x| x.id).collect()).unwrap_or_default();
-                let _ = p.run("slide.go", json!({"index": k}));
-                let pick = |rng: &mut Rng| top.get(rng.below(top.len())).copied();
-                let _ = match rng.below(9) {
-                    0 if top.len() >= 2 => {
-                        let (x, y) = (pick(&mut rng), pick(&mut rng));
-                        match (x, y) {
-                            (Some(x), Some(y)) if x != y => p.run("arrange.group", json!({"ids": [x.0, y.0]})),
-                            _ => Ok(json!(null)),
-                        }
+        let mut down = [0usize; 3];
+        for _round in 0..20 {
+            // Delivery faults, so concurrent edits reach the relay and the peers in other orders:
+            // a peer's link drops for a few rounds (its edits wait and go after everyone else's,
+            // and it gets the room's in one replay), at once or after it already read what was
+            // waiting for it. (The relay's "retry" refusal is left out: it loses an edit on M1
+            // commands too, see `probe_a_refused_submit_is_sent_again`.)
+            let faults_on = std::env::var("D0_NO_FAULTS").is_err();
+            match if faults_on { rng.below(5) } else { 4 } {
+                0 => {
+                    let i = rng.below(3);
+                    if down[i] == 0 {
+                        r.drop_link(i);
+                        down[i] = 1 + rng.below(3);
+                        faults.0 += 1;
                     }
-                    1 => match doc.slides[k].shapes.iter().find(|s| s.is_group()) {
-                        Some(g) => p.run("arrange.ungroup", json!({"ids": [g.id.0]})),
-                        None => Ok(json!(null)),
-                    },
-                    2 => match pick(&mut rng) {
-                        Some(x) => p.run("shape.move", json!({"ids": [x.0], "dx": 10.0})),
-                        None => Ok(json!(null)),
-                    },
-                    3 => match pictures(&doc).first() {
-                        Some(pic) => p.run("picture.adjust", json!({"ids": [pic.id.0], "brightness": rng.below(10) as f64 / 10.0})),
-                        None => Ok(json!(null)),
-                    },
-                    4 => p.run("slide.move", json!({"from": k, "to": rng.below(doc.slides.len())})),
-                    5 => p.run("slide.new", json!({"layout": "titleOnly", "title": "n"})),
-                    6 if doc.slides.len() > 2 => p.run("slide.delete", json!({"index": k})),
-                    7 => p.run("edit.undo", json!({})),
-                    _ => match pick(&mut rng) {
-                        Some(x) => p.run("edit.delete", json!({"ids": [x.0]})),
-                        None => Ok(json!(null)),
-                    },
-                };
+                }
+                1 => {
+                    let i = rng.below(3);
+                    if down[i] == 0 {
+                        r.relay.drop_link_after_read(r.peers[i].live.core().hub());
+                        down[i] = 1 + rng.below(3);
+                        faults.1 += 1;
+                    }
+                }
+                _ => {}
             }
-            if rng.chance(50) {
+            for p in &mut r.peers {
+                let (name, ok) = step(p, &mut rng);
+                if ok {
+                    *ran.entry(name).or_default() += 1;
+                }
+            }
+            for (i, d) in down.iter_mut().enumerate() {
+                if *d > 0 {
+                    *d -= 1;
+                    if *d == 0 {
+                        r.restore_link(i);
+                    }
+                }
+            }
+            if rng.chance(60) {
                 r.pump_all();
             } else {
                 r.settle();
             }
         }
-        r.settle();
+        for (i, d) in down.iter().enumerate() {
+            if *d > 0 {
+                r.restore_link(i);
+            }
+        }
+        // A rejoin comes after the client's delay: let the clock run until every peer shows the
+        // same deck (bounded).
+        for _ in 0..30 {
+            r.settle();
+            let first = r.peers[0].doc();
+            if r.peers.iter().all(|p| *p.doc() == *first) {
+                break;
+            }
+            r.tick(2_000);
+        }
+        for i in 1..r.peers.len() {
+            let (x, y) = (serde_json::to_value(&*r.peers[0].doc()).unwrap_or_default(), serde_json::to_value(&*r.peers[i].doc()).unwrap_or_default());
+            if x != y {
+                let ids = |d: &Presentation| d.slides.iter().map(|s| s.id.0).collect::<Vec<_>>();
+                let st = |k: usize| {
+                    format!(
+                        "live={} editable={} holding={} slides={:?} rebuilt={:?}",
+                        matches!(r.peers[k].live.status(), craft_live::LiveStatus::Live { .. }),
+                        r.peers[k].live.editable(),
+                        r.peers[k].live.holding(),
+                        ids(&r.peers[k].doc()),
+                        ids(&r.peers[k].rebuilt())
+                    )
+                };
+                panic!("seed {seed}: peer {i} differs from peer 0: {}\n0: {}\n{i}: {}", crate::trace::first_difference(&x, &y, ""), st(0), st(i));
+            }
+        }
         r.assert_converged();
         let doc = r.peers[0].doc();
+        // Oracle: a base slide whose section the room never named stays in its base section.
+        let live_base = r.peers[0].live.base().clone();
+        let base_sec: HashMap<SlideId, usize> = deckcraft_live::sections::index_of(&live_base);
+        let replica = r.peers[0].live.replica().expect("replica");
+        for s in &doc.slides {
+            let keyed = replica.slide(s.id).is_some_and(|e| e.fields.contains_key("section"));
+            if let (false, Some(want)) = (keyed, base_sec.get(&s.id)) {
+                assert!(doc.section_of(s.id) == Some(*want), "an unmoved slide keeps its section (seed {seed}): {:?}", section_titles(&doc));
+            }
+        }
         assert!(consistent(&doc), "sections stay whole (seed {seed})");
         let ids: Vec<ShapeId> = all_shapes(&doc).into_iter().map(|(id, _)| id).collect();
         assert!(ids.len() == ids.iter().collect::<BTreeSet<_>>().len(), "no shape twice (seed {seed})");
+        assert!(empty_groups(&doc) == 0, "no empty group (seed {seed})");
         let back = saved(&r.peers[1].rebuilt());
-        assert!(
-            back.slides.len() == doc.slides.len() && section_names(&back) == section_names(&doc),
-            "the saved file matches (seed {seed}): {:?} against {:?}",
-            back.sections,
-            doc.sections
-        );
+        assert!(slide_titles(&back) == slide_titles(&doc), "the saved file has the slides in order (seed {seed})");
+        assert!(section_titles(&back) == section_titles(&doc), "and the sections slide by slide (seed {seed})");
+        let notes = |p: &Presentation| -> Vec<String> { p.slides.iter().map(|s| s.notes.text()).collect() };
+        assert!(notes(&back) == notes(&doc), "and the notes (seed {seed})");
+        assert!(groups(&back) == groups(&doc), "and the groups (seed {seed})");
     }
+    for name in NEW {
+        assert!(ran.get(name).copied().unwrap_or(0) > 0, "the mix ran {name} at least once: {ran:?}");
+    }
+    assert!(std::env::var("D0_NO_FAULTS").is_ok() || (faults.0 > 0 && faults.1 > 0), "the mix dropped links both ways: {faults:?}");
+}
+
+/// Probe, not D0: a submit the relay refuses for now (its "retry" code, the bus did not answer),
+/// on an M1 command only. Fails on `origin/main` too: the move stays on the author's screen and
+/// never reaches the room, and nobody is told. Reported to the coordinator; ignored until fixed.
+#[test]
+#[ignore = "pre-existing: a submit refused with the retry code is lost (see the D0 report)"]
+fn probe_a_refused_submit_is_sent_again() {
+    let mut r = Room::new(basic(), 2, 900);
+    let a = find(&r.peers[0].doc(), "alpha");
+    r.relay.refuse_next_submits(1);
+    r.peers[0].run("shape.move", json!({"ids": [a.0], "dx": 40.0})).expect("move");
+    for _ in 0..30 {
+        r.settle();
+        r.tick(2_000);
+    }
+    r.settle();
+    let x = |i: usize| shape_of(&r.peers[i].doc(), a).and_then(|s| s.xfrm).map(|x| x.x);
+    assert!(
+        x(0) == x(1),
+        "the refused move reached the other peer: {:?} against {:?}; notices {:?}",
+        x(0),
+        x(1),
+        r.peers[0].notices.iter().map(|n| n.text.clone()).collect::<Vec<_>>()
+    );
 }
