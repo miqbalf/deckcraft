@@ -15,7 +15,7 @@
 //! by someone else since: then the step is skipped and told. The undo itself is one new group, sent in
 //! parts under the update budget, and its inverse goes on the other stack, so Redo mirrors Undo.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -258,6 +258,14 @@ fn step_for(replica: &DeckDoc, kw: KeyWrite, uid: &str) -> Option<Step> {
     Some(Step { kw, writes })
 }
 
+/// The slide whose place (`pos` or `section`) `key` is.
+fn place_of(key: &KeyRef) -> Option<SlideId> {
+    match key {
+        KeyRef::Slide(id, k) if k == crate::schema::POS || k == crate::schema::SECTION => Some(*id),
+        _ => None,
+    }
+}
+
 /// What an undo or redo did.
 #[derive(Default)]
 pub(crate) struct Ran {
@@ -305,6 +313,15 @@ pub(crate) fn run(replica: &mut DeckDoc, g: Group, redo: bool, uid: &str) -> Res
             p.push(s);
         }
     }
+    // A slide's `pos` and `section` are one unit (D0 round 2 FR4b): both go back, or neither when
+    // someone changed either since. Decided once, before any part writes.
+    let mut pairs: HashMap<SlideId, Vec<(KeyRef, Value)>> = HashMap::new();
+    for s in parts.iter().flatten() {
+        if let Some(id) = place_of(&s.kw.key) {
+            pairs.entry(id).or_default().push((s.kw.key.clone(), s.kw.after.clone()));
+        }
+    }
+    let mut kept: HashMap<SlideId, bool> = HashMap::new();
     for part in parts {
         let bound = crate::app::wire_bound(part.iter().map(Step::size).sum());
         ran.bound = ran.bound.max(bound);
@@ -312,7 +329,12 @@ pub(crate) fn run(replica: &mut DeckDoc, g: Group, redo: bool, uid: &str) -> Res
         let r = replica.write(false, |t| {
             for s in &part {
                 let now = t.read(s.kw.key.clone()).unwrap_or(Value::Null);
-                if now != s.kw.after {
+                let unit = place_of(&s.kw.key).map(|id| {
+                    *kept.entry(id).or_insert_with(|| {
+                        pairs.get(&id).is_none_or(|ks| ks.iter().all(|(k, after)| t.read(k.clone()).unwrap_or(Value::Null) == *after))
+                    })
+                });
+                if now != s.kw.after || unit == Some(false) {
                     skipped += 1;
                     continue;
                 }

@@ -35,9 +35,12 @@ pub(crate) fn plan(doc: &DeckDoc, e: &Edited, space: u32, uid: &str) -> Planned 
     let (before, after) = (&e.before, &e.after);
     let earlier: HashMap<SlideId, &Arc<Slide>> = before.slides.iter().map(|s| (s.id, s)).collect();
     let now: BTreeSet<SlideId> = after.slides.iter().map(|s| s.id).collect();
-    // Order: new and moved slides get keys.
+    // Order: new and moved slides get keys. So does a slide that changes section in place (the
+    // slides around it moved instead): `pos` and `section` always come from one writer (D0
+    // round 2 FR4a).
+    let crossed = crossed_sections(before, after);
     let ids: Vec<SlideId> = after.slides.iter().map(|s| s.id).collect();
-    let keys = rekey(&ids, |id| doc.slide(id).filter(|_| earlier.contains_key(&id)).map(|s| s.pos), space);
+    let keys = rekey(&ids, |id| doc.slide(id).filter(|_| earlier.contains_key(&id) && !crossed.contains(&id)).map(|s| s.pos), space);
     for s in &after.slides {
         match earlier.get(&s.id) {
             None => {
@@ -70,6 +73,15 @@ pub(crate) fn plan(doc: &DeckDoc, e: &Edited, space: u32, uid: &str) -> Planned 
 /// (lane D0), and of each slide that gets a new `pos`, even in the same section: the two keys
 /// then always come from the same writer, so concurrent moves of one slide never pair one
 /// peer's place with another's section (D0 review I1).
+/// The slides of `before` that are in another section in `after` (none in a deck without sections).
+fn crossed_sections(before: &Presentation, after: &Presentation) -> BTreeSet<SlideId> {
+    if after.sections.is_empty() {
+        return BTreeSet::new();
+    }
+    let (was, now) = (crate::sections::index_of(before), crate::sections::index_of(after));
+    now.iter().filter(|(id, i)| was.get(id).is_some_and(|w| w != *i)).map(|(id, _)| *id).collect()
+}
+
 fn sections(
     out: &mut Planned,
     before: &Presentation,
