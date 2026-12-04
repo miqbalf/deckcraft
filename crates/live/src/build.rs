@@ -1,7 +1,7 @@
 //! The deck a replica describes: the base plus every entry, tombstoned shapes removed through
 //! the engine's one delete routine (Ruling D7). The oracle of the tests and the worker's save.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use craft_collab::{LiveError, Replica};
@@ -204,12 +204,14 @@ fn build_tree(doc: &DeckDoc, shapes: &BTreeMap<ShapeId, ShapeEntry>, slide: Slid
             kids.entry(parent).or_default().push((id, e.z.clone()));
         }
     }
-    // A group left with no child (two peers grouped the same shapes, and the other group took
-    // them all) goes as `edit.delete` takes a group whose last child went: through the delete
-    // routine, on every peer and in the save (D0 review I2). A group the base itself holds empty
-    // stays.
+    // A group left with no live child (two peers grouped the same shapes, and the other group
+    // took them all) goes as `edit.delete` takes a group whose last child went: through the
+    // delete routine, on every peer and in the save (D0 review I2). A group the base itself holds
+    // empty stays. "Child" is any live entry whose `parent` names the group, so a parent loop
+    // (read at slide level by `tree_in`) does not count as empty.
+    let named: HashSet<ShapeId> = shapes.values().filter(|c| c.slide == slide && !c.del).filter_map(|c| c.parent).collect();
     for (id, e) in shapes {
-        if e.slide == slide && !e.del && crate::doc::is_group_kind(&e.fields) && !kids.contains_key(&Some(*id)) {
+        if e.slide == slide && !e.del && crate::doc::is_group_kind(&e.fields) && !named.contains(id) {
             let empty_in_base = base.shapes.get(id).is_some_and(|(s, _)| s.is_group() && s.children().is_empty());
             if !empty_in_base {
                 dead.push(*id);

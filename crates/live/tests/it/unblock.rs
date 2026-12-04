@@ -498,7 +498,7 @@ fn merge_shapes_is_shared_and_saved() {
 #[test]
 fn the_schema_revision_keeps_older_builds_out_of_d0_rooms() {
     use deckcraft_live::schema::{SCHEMA_REV, schema, schema_for};
-    assert!(SCHEMA_REV >= 2, "lane D0 raised the schema revision");
+    const { assert!(SCHEMA_REV >= 2, "lane D0 raised the schema revision") };
     assert!(schema().starts_with(&format!("deckcraft/{SCHEMA_REV}_")), "the room schema names the revision: {}", schema());
     assert!(schema() != schema_for(1), "a build before D0 names another schema, so the relay refuses it in a D0 room");
     assert!(schema_for(1).starts_with("deckcraft/1_"), "the old string is what 0.19.0 sends");
@@ -678,26 +678,7 @@ fn random_mix_of_the_new_commands_converges_under_delivery_faults() {
             // and it gets the room's in one replay), at once or after it already read what was
             // waiting for it. (The relay's "retry" refusal is left out: it loses an edit on M1
             // commands too, see `probe_a_refused_submit_is_sent_again`.)
-            let faults_on = std::env::var("D0_NO_FAULTS").is_err();
-            match if faults_on { rng.below(5) } else { 4 } {
-                0 => {
-                    let i = rng.below(3);
-                    if down[i] == 0 {
-                        r.drop_link(i);
-                        down[i] = 1 + rng.below(3);
-                        faults.0 += 1;
-                    }
-                }
-                1 => {
-                    let i = rng.below(3);
-                    if down[i] == 0 {
-                        r.relay.drop_link_after_read(r.peers[i].live.core().hub());
-                        down[i] = 1 + rng.below(3);
-                        faults.1 += 1;
-                    }
-                }
-                _ => {}
-            }
+            fault(&mut r, &mut rng, &mut down, &mut faults);
             for p in &mut r.peers {
                 let (name, ok) = step(p, &mut rng);
                 if ok {
@@ -725,58 +706,90 @@ fn random_mix_of_the_new_commands_converges_under_delivery_faults() {
         }
         // A rejoin comes after the client's delay: let the clock run until every peer shows the
         // same deck (bounded).
-        for _ in 0..30 {
-            r.settle();
-            let first = r.peers[0].doc();
-            if r.peers.iter().all(|p| *p.doc() == *first) {
-                break;
-            }
-            r.tick(2_000);
-        }
-        for i in 1..r.peers.len() {
-            let (x, y) = (serde_json::to_value(&*r.peers[0].doc()).unwrap_or_default(), serde_json::to_value(&*r.peers[i].doc()).unwrap_or_default());
-            if x != y {
-                let ids = |d: &Presentation| d.slides.iter().map(|s| s.id.0).collect::<Vec<_>>();
-                let st = |k: usize| {
-                    format!(
-                        "live={} editable={} holding={} slides={:?} rebuilt={:?}",
-                        matches!(r.peers[k].live.status(), craft_live::LiveStatus::Live { .. }),
-                        r.peers[k].live.editable(),
-                        r.peers[k].live.holding(),
-                        ids(&r.peers[k].doc()),
-                        ids(&r.peers[k].rebuilt())
-                    )
-                };
-                panic!("seed {seed}: peer {i} differs from peer 0: {}\n0: {}\n{i}: {}", crate::trace::first_difference(&x, &y, ""), st(0), st(i));
-            }
-        }
-        r.assert_converged();
-        let doc = r.peers[0].doc();
-        // Oracle: a base slide whose section the room never named stays in its base section.
-        let live_base = r.peers[0].live.base().clone();
-        let base_sec: HashMap<SlideId, usize> = deckcraft_live::sections::index_of(&live_base);
-        let replica = r.peers[0].live.replica().expect("replica");
-        for s in &doc.slides {
-            let keyed = replica.slide(s.id).is_some_and(|e| e.fields.contains_key("section"));
-            if let (false, Some(want)) = (keyed, base_sec.get(&s.id)) {
-                assert!(doc.section_of(s.id) == Some(*want), "an unmoved slide keeps its section (seed {seed}): {:?}", section_titles(&doc));
-            }
-        }
-        assert!(consistent(&doc), "sections stay whole (seed {seed})");
-        let ids: Vec<ShapeId> = all_shapes(&doc).into_iter().map(|(id, _)| id).collect();
-        assert!(ids.len() == ids.iter().collect::<BTreeSet<_>>().len(), "no shape twice (seed {seed})");
-        assert!(empty_groups(&doc) == 0, "no empty group (seed {seed})");
-        let back = saved(&r.peers[1].rebuilt());
-        assert!(slide_titles(&back) == slide_titles(&doc), "the saved file has the slides in order (seed {seed})");
-        assert!(section_titles(&back) == section_titles(&doc), "and the sections slide by slide (seed {seed})");
-        let notes = |p: &Presentation| -> Vec<String> { p.slides.iter().map(|s| s.notes.text()).collect() };
-        assert!(notes(&back) == notes(&doc), "and the notes (seed {seed})");
-        assert!(groups(&back) == groups(&doc), "and the groups (seed {seed})");
+        settle_until_equal(&mut r, seed);
+        check_mix(&r, seed);
     }
     for name in NEW {
         assert!(ran.get(name).copied().unwrap_or(0) > 0, "the mix ran {name} at least once: {ran:?}");
     }
     assert!(std::env::var("D0_NO_FAULTS").is_ok() || (faults.0 > 0 && faults.1 > 0), "the mix dropped links both ways: {faults:?}");
+}
+
+/// One random delivery fault (or none): a link drop now, or right after the relay read a submit.
+fn fault(r: &mut Room, rng: &mut Rng, down: &mut [usize; 3], faults: &mut (usize, usize)) {
+    let faults_on = std::env::var("D0_NO_FAULTS").is_err();
+    let kind = if faults_on { rng.below(5) } else { 4 };
+    if kind > 1 {
+        return;
+    }
+    let i = rng.below(3);
+    if down[i] != 0 {
+        return;
+    }
+    if kind == 0 {
+        r.drop_link(i);
+        faults.0 += 1;
+    } else {
+        r.relay.drop_link_after_read(r.peers[i].live.core().hub());
+        faults.1 += 1;
+    }
+    down[i] = 1 + rng.below(3);
+}
+
+/// Settle with the clock running until every peer shows the same deck; panic with the first
+/// difference if they never do.
+fn settle_until_equal(r: &mut Room, seed: u64) {
+    for _ in 0..30 {
+        r.settle();
+        let first = r.peers[0].doc();
+        if r.peers.iter().all(|p| *p.doc() == *first) {
+            break;
+        }
+        r.tick(2_000);
+    }
+    for i in 1..r.peers.len() {
+        let (x, y) = (serde_json::to_value(&*r.peers[0].doc()).unwrap_or_default(), serde_json::to_value(&*r.peers[i].doc()).unwrap_or_default());
+        if x != y {
+            let ids = |d: &Presentation| d.slides.iter().map(|s| s.id.0).collect::<Vec<_>>();
+            let st = |k: usize| {
+                format!(
+                    "live={} editable={} holding={} slides={:?} rebuilt={:?}",
+                    matches!(r.peers[k].live.status(), craft_live::LiveStatus::Live { .. }),
+                    r.peers[k].live.editable(),
+                    r.peers[k].live.holding(),
+                    ids(&r.peers[k].doc()),
+                    ids(&r.peers[k].rebuilt())
+                )
+            };
+            panic!("seed {seed}: peer {i} differs from peer 0: {}\n0: {}\n{i}: {}", crate::trace::first_difference(&x, &y, ""), st(0), st(i));
+        }
+    }
+}
+
+/// The checks after one seed of the mix.
+fn check_mix(r: &Room, seed: u64) {
+    r.assert_converged();
+    let doc = r.peers[0].doc();
+    // Oracle: a base slide whose section the room never named stays in its base section.
+    let live_base = r.peers[0].live.base().clone();
+    let base_sec: HashMap<SlideId, usize> = deckcraft_live::sections::index_of(&live_base);
+    let replica = r.peers[0].live.replica().expect("replica");
+    for s in &doc.slides {
+        let keyed = replica.slide(s.id).is_some_and(|e| e.fields.contains_key("section"));
+        if let (false, Some(want)) = (keyed, base_sec.get(&s.id)) {
+            assert!(doc.section_of(s.id) == Some(*want), "an unmoved slide keeps its section (seed {seed}): {:?}", section_titles(&doc));
+        }
+    }
+    assert!(consistent(&doc), "sections stay whole (seed {seed})");
+    let ids: Vec<ShapeId> = all_shapes(&doc).into_iter().map(|(id, _)| id).collect();
+    assert!(ids.len() == ids.iter().collect::<BTreeSet<_>>().len(), "no shape twice (seed {seed})");
+    assert!(empty_groups(&doc) == 0, "no empty group (seed {seed})");
+    let back = saved(&r.peers[1].rebuilt());
+    assert!(slide_titles(&back) == slide_titles(&doc), "the saved file has the slides in order (seed {seed})");
+    assert!(section_titles(&back) == section_titles(&doc), "and the sections slide by slide (seed {seed})");
+    let notes = |p: &Presentation| -> Vec<String> { p.slides.iter().map(|s| s.notes.text()).collect() };
+    assert!(notes(&back) == notes(&doc), "and the notes (seed {seed})");
+    assert!(groups(&back) == groups(&doc), "and the groups (seed {seed})");
 }
 
 /// Probe, not D0: a submit the relay refuses for now (its "retry" code, the bus did not answer),
