@@ -49,6 +49,11 @@ env:
   # does not join D0 rooms; the relay keeps the two apart. Change the default below when the D0
   # web build ships. The checks below grep the binaries for the literal deckcraft/2_, which is
   # deckcraft_live::schema::SCHEMA_PREFIX: change both together (a unit test reads this file).
+  # D0 go-live, hard cut (until collab-craft R1 makes the live worker name its schema): scale every
+  # old live worker to 0 (Recreate, not RollingUpdate) before any D0 web build serves, and start
+  # the workers built with the same new live build id. An old worker joins with no schema, so the
+  # relay admits it into a D0 room, and its saves drop the D0 keys (section lists that keep
+  # deleted slides and miss new ones, lost notes body properties).
   DECKCRAFT_LIVE_BUILD: ${{ inputs.live_build || '1705df33' }}
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
