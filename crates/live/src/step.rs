@@ -8,6 +8,8 @@
 //! (`LiveEditing::step_*`). This module drives it for DeckCraft: the queue of step commands, the
 //! run on `Drained`, the failures worded for the person, and the texts the window shows.
 
+use std::sync::Arc;
+
 use craft_collab::Hub;
 use craft_live::step::{LockAnswer, StepFailure, StepSent, StepUndo};
 use deckcraft_engine::Session;
@@ -30,13 +32,20 @@ pub const STEP_WAITING_TEXT: &str = "Waiting for {name}'s change…";
 /// The holder's own step takes longer than 400 ms.
 pub const STEP_MAKING_TEXT: &str = "Making this change for everyone…";
 /// What a paused editor sees.
-pub const STEP_PAUSED_TEXT: &str = "{name} is changing {what}… Your typing continues in a moment.";
+pub const STEP_PAUSED_TEXT: &str = "{name} is changing {what}… You can edit again in a moment.";
 /// A pause longer than 3 s.
-pub const STEP_STILL_TEXT: &str = "Still waiting for {name}'s change. Your typing is kept.";
+pub const STEP_STILL_TEXT: &str = "Still waiting for {name}'s change. Your commands are kept.";
 /// Announced when a pause ends with the step in.
-pub const STEP_LANDED_TEXT: &str = "Updated. You can keep typing.";
+pub const STEP_LANDED_TEXT: &str = "Updated. You can keep editing.";
 /// Announced when a pause ends without it.
-pub const STEP_RESUMED_TEXT: &str = "You can keep typing.";
+pub const STEP_RESUMED_TEXT: &str = "You can keep editing.";
+/// Why typing, editing keys and drags are not taken while another editor's step runs (they
+/// would land out of order with the commands kept meanwhile, review I4).
+pub const STEP_HOLD_TEXT: &str = "Wait a moment: another editor's change is being made.";
+/// A step command or a kept command whose slide or shapes are gone by the time it can run.
+pub const TARGET_GONE_TEXT: &str = "What this change was for is gone, so it was not made.";
+/// Undo or Redo of a step that someone else changed since (design row 15): `{what}`.
+pub const UNDO_CONFLICT_TEXT: &str = "This Undo would change {what}, which someone else has changed since. It wasn't undone.";
 
 /// `{what}` for each step kind DeckCraft names.
 pub const WHAT_DESIGN: &str = "the slide design";
@@ -57,6 +66,9 @@ pub const STEP_TEXTS: &[&str] = &[
     STEP_STILL_TEXT,
     STEP_LANDED_TEXT,
     STEP_RESUMED_TEXT,
+    STEP_HOLD_TEXT,
+    TARGET_GONE_TEXT,
+    UNDO_CONFLICT_TEXT,
     WHAT_DESIGN,
     WHAT_TABLE,
     WHAT_PICTURE,
@@ -76,6 +88,51 @@ pub fn what_of(kind: &str) -> &'static str {
         "picture" => WHAT_PICTURE,
         "review" => WHAT_REVIEW,
         _ => WHAT_DOCUMENT,
+    }
+}
+
+/// [`UNDO_CONFLICT_TEXT`] for `what` (English; the window translates the filled line).
+#[must_use]
+pub fn undo_conflict_text(what: &str) -> String {
+    UNDO_CONFLICT_TEXT.replace("{what}", what)
+}
+
+/// What a command acts on, taken when the person gave it (review I3): the slide by id and the
+/// selection as it was. Restored before the command runs, later, as a step or a kept command.
+#[derive(Clone, Debug)]
+pub struct Target {
+    slide: Option<deckcraft_model::SlideId>,
+    sel: Option<deckcraft_engine::Selection>,
+}
+
+impl Target {
+    /// The target of document `doc` in `session` now.
+    #[must_use]
+    pub fn capture(session: &Session, doc: u64) -> Target {
+        let st = session.documents().iter().find(|d| d.uid == doc);
+        Target { slide: st.and_then(|d| d.doc.slides.get(d.selection.slide).map(|s| s.id)), sel: st.map(|d| d.selection.clone()) }
+    }
+
+    /// Put it back on document `doc`. `Err` when its slide, or a shape it names, is gone.
+    ///
+    /// # Errors
+    /// [`TARGET_GONE_TEXT`].
+    pub fn restore(&self, session: &mut Session, doc: u64) -> Result<(), &'static str> {
+        let (Some(slide), Some(sel)) = (self.slide, self.sel.as_ref()) else { return Ok(()) };
+        let Some(st) = session.document_mut(doc) else { return Err(TARGET_GONE_TEXT) };
+        let Some(i) = st.doc.slides.iter().position(|s| s.id == slide) else { return Err(TARGET_GONE_TEXT) };
+        let Some(on) = st.doc.slides.get(i) else { return Err(TARGET_GONE_TEXT) };
+        let mut named: Vec<deckcraft_model::ShapeId> = sel.shapes.clone();
+        named.extend(sel.text.as_ref().filter(|t| !t.notes).map(|t| t.shape));
+        named.extend(sel.cells.map(|c| c.0));
+        if named.iter().any(|id| on.shape(*id).is_none()) {
+            return Err(TARGET_GONE_TEXT);
+        }
+        let mut sel = sel.clone();
+        sel.slide = i;
+        sel.slides.retain(|id| st.doc.slides.iter().any(|s| s.id == *id));
+        st.selection = sel;
+        Ok(())
     }
 }
 
@@ -127,9 +184,33 @@ pub(crate) enum Phase {
 pub(crate) struct Driving {
     pub id: String,
     pub params: Value,
+    /// What it acts on, as the person gave it.
+    pub target: Target,
     pub phase: Phase,
     /// The holder of the step this one waits behind, by display name.
     pub holder: Option<String>,
+}
+
+/// The media bytes over [`crate::blob::INLINE_MAX`] a command's parameters carry: `data`
+/// (base64), a photo album's `pictures[].data`, and on the desktop a `path` to read.
+fn large_media(params: &Value) -> Vec<Arc<Vec<u8>>> {
+    let mut out = Vec::new();
+    let mut one = |v: &Value| {
+        let bytes = match (v.get("data").and_then(Value::as_str), v.get("path").and_then(Value::as_str)) {
+            (Some(d), _) => deckcraft_engine::cmd::base64_decode(d),
+            #[cfg(not(target_arch = "wasm32"))]
+            (None, Some(p)) => std::fs::read(p).ok(),
+            _ => None,
+        };
+        if let Some(b) = bytes.filter(|b| b.len() > crate::blob::INLINE_MAX) {
+            out.push(Arc::new(b));
+        }
+    };
+    one(params);
+    if let Some(list) = params.get("pictures").and_then(Value::as_array) {
+        list.iter().for_each(&mut one);
+    }
+    out
 }
 
 /// What `run` answers for a step command that has not run yet: it runs once the room drained,
@@ -142,27 +223,48 @@ pub fn pending() -> Value {
 impl<H: Hub> DeckLive<H> {
     /// Run `id` as a step: asked for now when none is open, else queued behind it.
     pub(crate) fn start_step(&mut self, session: &mut Session, id: &str, params: &Value) -> Result<Value, String> {
-        if self.step.is_some() || !self.queued.is_empty() {
+        let target = Target::capture(session, self.map.doc);
+        self.start_step_at(session, id, params, target)
+    }
+
+    /// [`DeckLive::start_step`] on `target`, taken when the person gave the command.
+    pub(crate) fn start_step_at(&mut self, session: &mut Session, id: &str, params: &Value, target: Target) -> Result<Value, String> {
+        // Large media go to the room's blob store before the lock is asked for (design 2.8).
+        let uploading = self.upload_first(params);
+        if uploading || self.step.is_some() || !self.queued.is_empty() {
             if self.queued.len() >= STEP_QUEUE {
                 return Err(STEP_FAILED_TEXT.to_owned());
             }
-            self.queued.push_back((id.to_owned(), params.clone()));
+            self.queued.push_back((id.to_owned(), params.clone(), target));
             return Ok(pending());
         }
-        self.begin(id, params);
+        let notices = self.map.notices.len();
+        self.begin(id, params, target);
         match self.advance(session) {
+            Some(Err(e)) => {
+                // Answered here: the caller shows it, so the notice for a later answer goes.
+                if self.map.notices.len() > notices && self.map.notices.last().is_some_and(|n| n.text == e) {
+                    self.map.notices.pop();
+                }
+                Err(e)
+            }
             Some(r) => r,
             None => match self.step_failed.take() {
-                Some(why) => Err(why),
+                Some(why) => {
+                    if self.map.notices.last().is_some_and(|n| n.text == why) {
+                        self.map.notices.pop();
+                    }
+                    Err(why)
+                }
                 None => Ok(pending()),
             },
         }
     }
 
-    fn begin(&mut self, id: &str, params: &Value) {
+    fn begin(&mut self, id: &str, params: &Value, target: Target) {
         let kind = crate::gate::kind_of(id);
         self.core.step_request(kind, crate::gate::slow(id));
-        self.step = Some(Driving { id: id.to_owned(), params: params.clone(), phase: Phase::Asked, holder: None });
+        self.step = Some(Driving { id: id.to_owned(), params: params.clone(), target, phase: Phase::Asked, holder: None });
     }
 
     /// Drive the steps as far as the room's answers go: run the command once the room drained,
@@ -172,10 +274,14 @@ impl<H: Hub> DeckLive<H> {
         let mut ran = None;
         for _ in 0..(STEP_QUEUE * 4) {
             if self.step.is_none() {
+                if !self.pending_puts.is_empty() {
+                    // The next command's bytes are still on their way to the blob store.
+                    break;
+                }
                 match self.queued.pop_front() {
-                    Some((id, params)) => {
+                    Some((id, params, target)) => {
                         if self.allows(&id).is_ok() {
-                            self.begin(&id, &params);
+                            self.begin(&id, &params, target);
                         } else {
                             let why = self.allows(&id).err().unwrap_or(STEP_FAILED_TEXT);
                             self.tell_failure(why);
@@ -237,8 +343,21 @@ impl<H: Hub> DeckLive<H> {
             self.step = None;
             return Err(STEP_FAILED_TEXT.to_owned());
         }
+        // A remote change held for a gesture lands first, so the command runs on the room's deck
+        // (review M6).
+        let now = self.now();
+        self.after(session, now);
+        // On what the person acted on, not what is selected now (review I3).
+        if let Err(why) = d.target.restore(session, self.map.doc) {
+            self.core.step_release(None);
+            while self.core.step_poll().is_some() {}
+            self.step = None;
+            self.tell_failure(why);
+            return Err(why.to_owned());
+        }
         self.map.refused = None;
         self.map.stepping = true;
+        self.map.step_kind = Some(crate::gate::kind_of(&d.id));
         let result = session.execute(&d.id, &d.params).map_err(|e| e.to_string());
         let now = self.now();
         let sent = {
@@ -269,12 +388,90 @@ impl<H: Hub> DeckLive<H> {
                 return Err(text.to_owned());
             }
         }
-        if let Ok(v) = &result
-            && let Some(text) = v.get("notice").and_then(Value::as_str)
-        {
-            self.map.notices.push(Notice { text: text.to_owned(), restore: None });
+        match &result {
+            Ok(v) => {
+                if let Some(text) = v.get("notice").and_then(Value::as_str) {
+                    self.map.notices.push(Notice { text: text.to_owned(), restore: None });
+                }
+            }
+            // The command's own error (a bad file, nothing selected): told, as outside live
+            // (review I2). A `run` still on the stack answers with it and takes the notice back.
+            Err(e) => self.tell_failure(e),
         }
         result
+    }
+
+    /// The room's blob store client ([`crate::blob`]): media over the inline size go through it.
+    pub fn set_blob_client(&mut self, client: Box<dyn crate::blob::BlobClient>) {
+        self.blobs = Some(client);
+    }
+
+    /// A fresh ticket for the blob store too.
+    pub fn renew_blob_ticket(&mut self, ticket: &str) {
+        if let Some(c) = self.blobs.as_mut() {
+            c.set_ticket(ticket);
+        }
+    }
+
+    /// Start uploading the large media bytes `params` carry; whether any is still on its way.
+    fn upload_first(&mut self, params: &Value) -> bool {
+        let Some(client) = self.blobs.as_mut() else { return false };
+        for bytes in large_media(params) {
+            if bytes.len() > crate::blob::BLOB_MAX {
+                continue;
+            }
+            let sha = crate::blob::keep(Arc::clone(&bytes));
+            if self.map.stored.contains(&sha) || self.pending_puts.contains(&sha) {
+                continue;
+            }
+            client.put(&sha, bytes);
+            self.pending_puts.insert(sha);
+        }
+        !self.pending_puts.is_empty()
+    }
+
+    /// The blob store's answers, and downloads of the bytes the room names that this window lacks;
+    /// once some arrive, the deck is rebuilt with them.
+    pub(crate) fn poll_blobs(&mut self, session: &mut Session) {
+        let now = self.now();
+        let Some(client) = self.blobs.as_mut() else { return };
+        let mut fetched = false;
+        for done in client.poll() {
+            match done {
+                crate::blob::BlobDone::Put { sha256, result } => {
+                    self.pending_puts.remove(&sha256);
+                    match result {
+                        Ok(()) => {
+                            self.map.stored.insert(sha256);
+                        }
+                        // The step goes with the bytes inline, under the room's step size.
+                        Err(e) => log::warn!("deckcraft-live: a media upload failed: {e}"),
+                    }
+                }
+                crate::blob::BlobDone::Got { sha256, result } => {
+                    if result.is_ok_and(|bytes| crate::blob::keep_checked(&sha256, bytes)) {
+                        self.gets.remove(&sha256);
+                        fetched = true;
+                    } else {
+                        self.gets.insert(sha256, now + 2_000.0);
+                    }
+                }
+            }
+        }
+        if let Some(replica) = self.core.live().doc() {
+            for sha in crate::extras::unresolved(replica.extras()) {
+                if self.gets.get(&sha).is_none_or(|at| now >= *at) {
+                    client.get(&sha);
+                    self.gets.insert(sha, f64::INFINITY);
+                }
+            }
+        }
+        if fetched && let Some(replica) = self.core.live().doc() {
+            let mut app = DeckApp { session, map: &mut self.map, now };
+            if let Err(e) = craft_live::LiveApp::resync(&mut app, replica) {
+                log::warn!("deckcraft-live: the deck with the fetched media did not land: {e}");
+            }
+        }
     }
 
     /// This window's own step command that has not finished, if one is: its id and, while it

@@ -110,9 +110,15 @@ pub struct DeckLive<H: Hub> {
     /// This window's step command that has not finished ([`crate::step`]).
     pub(crate) step: Option<crate::step::Driving>,
     /// Step commands waiting behind it, in order.
-    pub(crate) queued: std::collections::VecDeque<(String, Value)>,
+    pub(crate) queued: std::collections::VecDeque<(String, Value, crate::step::Target)>,
     /// A step failure told in this call, for the `run` on the stack.
     pub(crate) step_failed: Option<String>,
+    /// The room's blob store, when the host gave one ([`crate::blob`]).
+    pub(crate) blobs: Option<Box<dyn crate::blob::BlobClient>>,
+    /// Uploads started and not answered yet: step commands wait for them.
+    pub(crate) pending_puts: std::collections::HashSet<String>,
+    /// Downloads: in flight (`INFINITY`) or when to try again (the clock, ms).
+    pub(crate) gets: std::collections::HashMap<String, f64>,
 }
 
 impl<H: Hub> DeckLive<H> {
@@ -178,6 +184,8 @@ impl<H: Hub> DeckLive<H> {
             undo: crate::undo::UndoLog::default(),
             resync_after: false,
             stepping: false,
+            step_kind: None,
+            stored: std::collections::HashSet::new(),
         };
         let mut live = DeckLive {
             core,
@@ -191,6 +199,9 @@ impl<H: Hub> DeckLive<H> {
             step: None,
             queued: std::collections::VecDeque::new(),
             step_failed: None,
+            blobs: None,
+            pending_puts: std::collections::HashSet::new(),
+            gets: std::collections::HashMap::new(),
         };
         if live.clock.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
             live.share_clock();
@@ -277,6 +288,7 @@ impl<H: Hub> DeckLive<H> {
             self.map.tombs.names.insert(craft_live::uid_of(&p.id).to_owned(), p.display.clone());
         }
         self.after(session, now);
+        self.poll_blobs(session);
         // The room's answers to this window's step: run it once drained, start the next one.
         if self.step.is_some() || !self.queued.is_empty() {
             self.step_failed = None;
@@ -461,6 +473,12 @@ impl<H: Hub> DeckLive<H> {
     pub fn run(&mut self, session: &mut Session, id: &str, params: &Value) -> Result<Value, String> {
         if self.closed {
             return Err(CLOSED_TEXT.to_owned());
+        }
+        // Undo or Redo pressed while this window's step waits: after it, in order (review I3).
+        if class(id) == Class::History && (self.step.is_some() || !self.queued.is_empty()) {
+            self.activate(session)?;
+            self.step_failed = None;
+            return self.start_step(session, id, params);
         }
         if self.is_step(id) {
             // Every command the room does not share as it goes runs as a step (design 12).
