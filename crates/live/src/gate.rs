@@ -1,24 +1,25 @@
 //! The command gate while editing live. Every registered command id is in exactly one table:
 //!
-//! - [`FREE`]: changes what the room shares (text, shape geometry and look, shapes, z-order,
-//!   slides, grouping, crop and corrections of pictures in the deck, playback of video and audio
-//!   in the deck, speaker notes, slides of a deck with sections); runs now and is shared as free
-//!   writes.
+//! - [`FREE`]: changes what the room shares as it goes (text, shape geometry and look, shapes,
+//!   z-order, slides, grouping, crop and corrections of pictures in the deck, playback options,
+//!   speaker notes, slides of a deck with sections); runs now and is shared as free writes.
 //! - [`LOCAL`]: changes nothing shared (selection, navigation, view, find, slide show, export,
-//!   playback, queries, other windows and files).
-//! - [`HISTORY`]: `edit.undo` and `edit.redo`, owned by the live layer.
-//! - [`NOT_YET`]: shares something the room does not yet (design, masters, animations, comments,
-//!   tables, charts, SmartArt, the sections themselves, guides, picture edits that make a new
-//!   picture, ink, save and revert, which the worker does); refused with [`NOT_YET_TEXT`].
-//! - [`MEDIA`]: adds pictures, video or audio (Ruling D14); refused with [`MEDIA_TEXT`].
+//!   playback, queries, other windows and files, saving a copy: the room saves the file).
+//! - [`HISTORY`]: `edit.undo` and `edit.redo`, owned by the live layer; a step when the command
+//!   they take back was one.
+//! - [`STEP`]: everything else that changes the deck (design, themes, slide size, masters and
+//!   layouts, animations, comments, tables, charts, SmartArt, sections, guides, pictures, video
+//!   and audio, ink, properties...). It runs as an exclusive step ([`crate::step`]): the room's
+//!   step lock, the command run once on the whole deck, its change sent as one ordered op. Nothing
+//!   is left out (owner decision, design section 12).
 //!
-//! An id in no table (a command added later) is refused like [`NOT_YET`]. A test checks the
-//! tables against the engine's command list. Running an unshared command anyway (bypassing the
-//! gate) is caught after the fact by the safety net ([`crate::net`]).
+//! An id in no table (a command added later) runs as a step: the step's check ([`crate::extras`],
+//! the dry run in [`crate::app`]) refuses a change it cannot carry, never a silent loss. A test
+//! checks the tables against the engine's command list.
 
-/// Why a command that is not shared yet is refused.
+/// Why a command is refused while the room takes no steps, as before steps existed (design 6.3).
 pub const NOT_YET_TEXT: &str = "Not available while editing live yet";
-/// Why a command that adds media is refused (Ruling D14).
+/// The same for a command that adds media (Ruling D14).
 pub const MEDIA_TEXT: &str = "Pictures, video and audio can't be added while editing live yet";
 
 /// Which table an id is in.
@@ -27,11 +28,10 @@ pub enum Class {
     Free,
     Local,
     History,
-    NotYet,
-    Media,
+    Step,
 }
 
-/// The table `id` is in; an unknown id is [`Class::NotYet`].
+/// The table `id` is in; an unknown id is [`Class::Step`].
 #[must_use]
 pub fn class(id: &str) -> Class {
     if FREE.binary_search(&id).is_ok() {
@@ -40,29 +40,74 @@ pub fn class(id: &str) -> Class {
         Class::Local
     } else if HISTORY.binary_search(&id).is_ok() {
         Class::History
-    } else if MEDIA.binary_search(&id).is_ok() {
-        Class::Media
     } else {
-        Class::NotYet
+        Class::Step
     }
 }
 
 /// How many tables hold `id` (a test wants exactly one).
 #[must_use]
 pub fn tables_holding(id: &str) -> usize {
-    [FREE, LOCAL, HISTORY, NOT_YET, MEDIA].iter().filter(|t| t.binary_search(&id).is_ok()).count()
+    tables().iter().filter(|t| t.binary_search(&id).is_ok()).count()
 }
 
 /// Every table, for the classification test.
 #[must_use]
-pub fn tables() -> [&'static [&'static str]; 5] {
-    [FREE, LOCAL, HISTORY, NOT_YET, MEDIA]
+pub fn tables() -> [&'static [&'static str]; 4] {
+    [FREE, LOCAL, HISTORY, STEP]
+}
+
+/// Whether `id` adds media: refused with [`MEDIA_TEXT`] while the room takes no steps.
+#[must_use]
+pub fn was_media(id: &str) -> bool {
+    MEDIA.binary_search(&id).is_ok()
+}
+
+/// The step's `kind` code for command `id`, for the text the other editors see ("{name} is
+/// changing {what}…", [`crate::step::what_of`]).
+#[must_use]
+pub fn kind_of(id: &str) -> &'static str {
+    let family = id.split('.').next().unwrap_or("");
+    match (family, id) {
+        (_, "insert.table") | ("table", _) | ("chart", _) | (_, "insert.chart") => "table",
+        (_, "view.slideMaster" | "view.notesMaster" | "view.handoutMaster" | "handout.placeholders" | "notes.placeholders") => "design",
+        ("design" | "master", _) => "design",
+        ("comment" | "review", _) => "review",
+        _ if was_media(id) || family == "picture" => "picture",
+        _ => "document",
+    }
+}
+
+/// Commands that may take longer than the usual lease (a large upload, a whole-deck pass): they
+/// ask for the long one.
+pub const SLOW: &[&str] = &[
+    "design.applyIdea",
+    "file.revert",
+    "font.replace",
+    "insert.audio",
+    "insert.photoAlbum",
+    "insert.photoAlbumEdit",
+    "insert.video",
+    "picture.artisticEffect",
+    "picture.compress",
+    "picture.removeBackground",
+    "review.compare",
+    "slide.reuse",
+];
+
+/// Whether `id` asks for the long lease.
+#[must_use]
+pub fn slow(id: &str) -> bool {
+    SLOW.binary_search(&id).is_ok()
 }
 
 /// Undo and Redo: the live layer's own (Ruling D4).
-pub const HISTORY: &[&str] = &["edit.redo", "edit.undo"];
+pub const HISTORY: &[&str] = &[
+    "edit.redo",
+    "edit.undo",
+];
 
-/// Shared in M1 (spec "Shared in the first cut"). Sorted.
+/// Shared as they go (spec "Shared in the first cut", lane D0). Sorted.
 pub const FREE: &[&str] = &[
     "arrange.align",
     "arrange.bringForward",
@@ -232,7 +277,10 @@ pub const LOCAL: &[&str] = &[
     "file.recovery.open",
     "file.recovery.save",
     "file.render",
+    "file.save",
+    "file.saveAs",
     "file.saveBytes",
+    "file.saveTemplate",
     "file.templates",
     "font.add",
     "font.rescan",
@@ -293,9 +341,8 @@ pub const LOCAL: &[&str] = &[
     "window.next",
 ];
 
-/// Shared by a later milestone. `review.accept`, `review.reject` and Compare keep ids from another
-/// deck (D2 review Minor 1). Sorted.
-pub const NOT_YET: &[&str] = &[
+/// Run as exclusive steps. Sorted.
+pub const STEP: &[&str] = &[
     "animation.add",
     "animation.clear",
     "animation.move",
@@ -324,17 +371,20 @@ pub const NOT_YET: &[&str] = &[
     "draw.inkToShape",
     "file.properties",
     "file.revert",
-    "file.save",
-    "file.saveAs",
-    "file.saveTemplate",
     "font.replace",
     "guide.add",
     "guide.delete",
     "guide.move",
     "handout.placeholders",
+    "insert.audio",
     "insert.chart",
+    "insert.icon",
+    "insert.photoAlbum",
+    "insert.photoAlbumEdit",
+    "insert.picture",
     "insert.smartArt",
     "insert.table",
+    "insert.video",
     "insert.zoom",
     "master.deleteLayout",
     "master.insertLayout",
@@ -342,8 +392,10 @@ pub const NOT_YET: &[&str] = &[
     "master.placeholders",
     "master.preserve",
     "master.renameLayout",
+    "media.posterFrame",
     "notes.placeholders",
     "picture.artisticEffect",
+    "picture.change",
     "picture.compress",
     "picture.removeBackground",
     "review.accept",
@@ -363,6 +415,7 @@ pub const NOT_YET: &[&str] = &[
     "smartArt.demote",
     "smartArt.fromText",
     "smartArt.layout",
+    "smartArt.picture",
     "smartArt.promote",
     "smartArt.removeNode",
     "smartArt.setNodes",
@@ -389,12 +442,14 @@ pub const NOT_YET: &[&str] = &[
     "table.rowHeight",
     "table.split",
     "table.style",
+    "transition.sound",
     "view.handoutMaster",
     "view.notesMaster",
     "view.slideMaster",
 ];
 
-/// Add media (Ruling D14). Sorted.
+/// The step commands that add media (Ruling D14): their text while the room takes no steps.
+/// Sorted; a subset of [`STEP`].
 pub const MEDIA: &[&str] = &[
     "insert.audio",
     "insert.icon",

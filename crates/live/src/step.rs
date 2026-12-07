@@ -1,0 +1,322 @@
+//! Exclusive steps (design 2026-12-04, section 2.10 and the owner's section 12): every command
+//! the room does not share as it goes runs as a **step**. The room's step lock is asked for
+//! (scope `doc/step`), the other editors pause and drain, the command runs once on the whole
+//! deck, and its change (free writes plus [`crate::extras`] values) goes out as the step's one
+//! fenced op. Nothing is greyed out while the room takes steps.
+//!
+//! The transport (lock, drain, fence, take-back, the pause of the other windows) is craft-live's
+//! (`LiveEditing::step_*`). This module drives it for DeckCraft: the queue of step commands, the
+//! run on `Drained`, the failures worded for the person, and the texts the window shows.
+
+
+
+use craft_collab::Hub;
+use craft_live::step::{LockAnswer, StepFailure, StepSent, StepUndo};
+use deckcraft_engine::Session;
+use serde_json::{Value, json};
+
+use crate::app::DeckApp;
+use crate::session::{DeckLive, Notice, READ_ONLY_TEXT};
+
+/// The holder's step did not happen (timeout, lost lock, lost link, relay error): design 4.1.
+pub const STEP_FAILED_TEXT: &str = "That change could not be made, try again.";
+/// The step's op is larger than the room takes.
+pub const STEP_TOO_LARGE_TEXT: &str = "That change is too large to make while others are editing.";
+/// No link when the step was asked for or sent.
+pub const STEP_OFFLINE_TEXT: &str = "This change needs the connection to the other editors. Try again once you are reconnected.";
+/// Steps are off because an editor of an older build is in the room (design row 18).
+pub const OLD_PEER_TEXT: &str =
+    "This feature is paused because someone in the file uses an older version of the editor. It works again when they reload.";
+/// The holder waits for another editor's step.
+pub const STEP_WAITING_TEXT: &str = "Waiting for {name}'s change…";
+/// The holder's own step takes longer than 400 ms.
+pub const STEP_MAKING_TEXT: &str = "Making this change for everyone…";
+/// What a paused editor sees.
+pub const STEP_PAUSED_TEXT: &str = "{name} is changing {what}… Your typing continues in a moment.";
+/// A pause longer than 3 s.
+pub const STEP_STILL_TEXT: &str = "Still waiting for {name}'s change. Your typing is kept.";
+/// Announced when a pause ends with the step in.
+pub const STEP_LANDED_TEXT: &str = "Updated. You can keep typing.";
+/// Announced when a pause ends without it.
+pub const STEP_RESUMED_TEXT: &str = "You can keep typing.";
+
+/// `{what}` for each step kind DeckCraft names.
+pub const WHAT_DESIGN: &str = "the slide design";
+pub const WHAT_TABLE: &str = "a table";
+pub const WHAT_PICTURE: &str = "a picture";
+pub const WHAT_REVIEW: &str = "comments and changes";
+pub const WHAT_DOCUMENT: &str = "the presentation";
+
+/// Every English key this module adds, for the translation catalogue.
+pub const STEP_TEXTS: &[&str] = &[
+    STEP_FAILED_TEXT,
+    STEP_TOO_LARGE_TEXT,
+    STEP_OFFLINE_TEXT,
+    OLD_PEER_TEXT,
+    STEP_WAITING_TEXT,
+    STEP_MAKING_TEXT,
+    STEP_PAUSED_TEXT,
+    STEP_STILL_TEXT,
+    STEP_LANDED_TEXT,
+    STEP_RESUMED_TEXT,
+    WHAT_DESIGN,
+    WHAT_TABLE,
+    WHAT_PICTURE,
+    WHAT_REVIEW,
+    WHAT_DOCUMENT,
+];
+
+/// How many step commands may wait behind the one that runs.
+pub const STEP_QUEUE: usize = 64;
+
+/// `{what}` for a step of `kind` (the relay's `kind` code, from [`crate::gate::kind_of`]).
+#[must_use]
+pub fn what_of(kind: &str) -> &'static str {
+    match kind {
+        "design" => WHAT_DESIGN,
+        "table" => WHAT_TABLE,
+        "picture" => WHAT_PICTURE,
+        "review" => WHAT_REVIEW,
+        _ => WHAT_DOCUMENT,
+    }
+}
+
+/// The text a failed step gives the person, with the room's reason when steps are off.
+#[must_use]
+pub fn failure_text(why: StepFailure, off_reason: Option<&str>, id: &str) -> &'static str {
+    match why {
+        StepFailure::TooLarge => STEP_TOO_LARGE_TEXT,
+        StepFailure::Offline => STEP_OFFLINE_TEXT,
+        StepFailure::ReadOnly => READ_ONLY_TEXT,
+        StepFailure::Unavailable | StepFailure::NoRight => steps_off_text(off_reason, id),
+        StepFailure::GaveUp
+        | StepFailure::Timeout
+        | StepFailure::LockLost
+        | StepFailure::LinkLost
+        | StepFailure::ReplicaBroken
+        | StepFailure::Retry
+        | StepFailure::NotShared
+        | StepFailure::Rate
+        | StepFailure::Unsettled => STEP_FAILED_TEXT,
+    }
+}
+
+/// Why a step command is refused while the room takes no steps: an older editor in the room
+/// (row 18), else today's text for the command (design 6.3: off at any layer, no saver, no step
+/// right all read as before steps existed).
+#[must_use]
+pub fn steps_off_text(reason: Option<&str>, id: &str) -> &'static str {
+    match reason {
+        Some(craft_collab::REASON_OLD_PEER) => OLD_PEER_TEXT,
+        _ if crate::gate::was_media(id) => crate::gate::MEDIA_TEXT,
+        _ => crate::gate::NOT_YET_TEXT,
+    }
+}
+
+/// Where this window's own step command stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// Asked for the lock; no grant yet (maybe waiting behind another editor's step).
+    Asked,
+    /// Granted; waiting for the drain.
+    Granted,
+    /// Ran and sent; waiting for the room to order it.
+    Submitted,
+}
+
+/// The step command this window drives.
+#[derive(Clone, Debug)]
+pub(crate) struct Driving {
+    pub id: String,
+    pub params: Value,
+    pub phase: Phase,
+    /// The holder of the step this one waits behind, by display name.
+    pub holder: Option<String>,
+}
+
+/// What `run` answers for a step command that has not run yet: it runs once the room drained,
+/// and its outcome comes as a notice when it fails.
+#[must_use]
+pub fn pending() -> Value {
+    json!({"step": "pending"})
+}
+
+impl<H: Hub> DeckLive<H> {
+    /// Run `id` as a step: asked for now when none is open, else queued behind it.
+    pub(crate) fn start_step(&mut self, session: &mut Session, id: &str, params: &Value) -> Result<Value, String> {
+        if self.step.is_some() || !self.queued.is_empty() {
+            if self.queued.len() >= STEP_QUEUE {
+                return Err(STEP_FAILED_TEXT.to_owned());
+            }
+            self.queued.push_back((id.to_owned(), params.clone()));
+            return Ok(pending());
+        }
+        self.begin(id, params);
+        match self.advance(session) {
+            Some(r) => r,
+            None => match self.step_failed.take() {
+                Some(why) => Err(why),
+                None => Ok(pending()),
+            },
+        }
+    }
+
+    fn begin(&mut self, id: &str, params: &Value) {
+        let kind = crate::gate::kind_of(id);
+        self.core.step_request(kind, crate::gate::slow(id));
+        self.step = Some(Driving { id: id.to_owned(), params: params.clone(), phase: Phase::Asked, holder: None });
+    }
+
+    /// Drive the steps as far as the room's answers go: run the command once the room drained,
+    /// end the step at its last word, then start the next queued command. The result of a
+    /// command that ran in this call, for the `run` on the stack.
+    pub(crate) fn advance(&mut self, session: &mut Session) -> Option<Result<Value, String>> {
+        let mut ran = None;
+        for _ in 0..(STEP_QUEUE * 4) {
+            if self.step.is_none() {
+                match self.queued.pop_front() {
+                    Some((id, params)) => {
+                        if self.allows(&id).is_ok() {
+                            self.begin(&id, &params);
+                        } else {
+                            let why = self.allows(&id).err().unwrap_or(STEP_FAILED_TEXT);
+                            self.tell_failure(why);
+                        }
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            let Some(answer) = self.core.step_poll() else { break };
+            let phase = self.step.as_ref().map_or(Phase::Asked, |d| d.phase);
+            match answer {
+                LockAnswer::Busy { holder } => {
+                    if let Some(d) = self.step.as_mut() {
+                        d.holder = Some(holder);
+                    }
+                }
+                LockAnswer::Granted { .. } => {
+                    if let Some(d) = self.step.as_mut() {
+                        (d.phase, d.holder) = (Phase::Granted, None);
+                    }
+                }
+                LockAnswer::Drained { .. } => {
+                    let r = self.run_step(session);
+                    if ran.is_none() {
+                        ran = Some(r);
+                    }
+                }
+                LockAnswer::Ordered { .. } => {
+                    if phase == Phase::Submitted {
+                        self.step = None;
+                    }
+                }
+                LockAnswer::Failed(why) => {
+                    let id = self.step.take().map(|d| d.id).unwrap_or_default();
+                    log::info!("deckcraft-live: the step {id} did not happen: {}", why.code());
+                    let text = failure_text(why, self.core.steps_off_reason(), &id);
+                    self.tell_failure(text);
+                }
+            }
+        }
+        ran
+    }
+
+    /// A failure the person is told once, and the `run` still on the stack answers with.
+    fn tell_failure(&mut self, text: &str) {
+        self.step_failed = Some(text.to_owned());
+        self.map.notices.push(Notice { text: text.to_owned(), restore: None });
+    }
+
+    /// The room drained: what was typed before goes out on its own, the command runs once on the
+    /// whole deck, and its change goes to the room as the step's one op.
+    fn run_step(&mut self, session: &mut Session) -> Result<Value, String> {
+        let Some(d) = self.step.clone() else { return Ok(Value::Null) };
+        // Typing from before the step is its own edit (and its own undo step).
+        self.flush(session);
+        if self.activate(session).is_err() {
+            self.core.step_release(None);
+            self.step = None;
+            return Err(STEP_FAILED_TEXT.to_owned());
+        }
+        self.map.refused = None;
+        self.map.stepping = true;
+        let result = session.execute(&d.id, &d.params).map_err(|e| e.to_string());
+        let now = self.now();
+        let sent = {
+            let mut app = DeckApp { session, map: &mut self.map, now };
+            self.core.step_flush(&mut app, StepUndo::Untracked)
+        };
+        self.map.stepping = false;
+        self.after(session, now);
+        match sent {
+            Ok(StepSent::Sent { .. }) => {
+                if let Some(d) = self.step.as_mut() {
+                    d.phase = Phase::Submitted;
+                }
+            }
+            Ok(StepSent::Unchanged) => self.step = None,
+            Err(e) => {
+                self.step = None;
+                let why = e.why();
+                log::info!("deckcraft-live: the step {} was not sent: {}", d.id, why.code());
+                let text = match (why, self.map.refused.take()) {
+                    (StepFailure::NotShared, Some(r)) => {
+                        log::warn!("deckcraft-live: the step {} was refused: {r}", d.id);
+                        STEP_FAILED_TEXT
+                    }
+                    (w, _) => failure_text(w, self.core.steps_off_reason(), &d.id),
+                };
+                self.tell_failure(text);
+                return Err(text.to_owned());
+            }
+        }
+        if let Ok(v) = &result
+            && let Some(text) = v.get("notice").and_then(Value::as_str)
+        {
+            self.map.notices.push(Notice { text: text.to_owned(), restore: None });
+        }
+        result
+    }
+
+    /// This window's own step command that has not finished, if one is: its id and, while it
+    /// waits behind another editor's step, that editor's display name.
+    #[must_use]
+    pub fn step_waiting(&self) -> Option<(&str, Option<&str>)> {
+        self.step.as_ref().map(|d| (d.id.as_str(), d.holder.as_deref()))
+    }
+
+    /// How many step commands wait behind the one that runs.
+    #[must_use]
+    pub fn step_queued(&self) -> usize {
+        self.queued.len()
+    }
+
+    /// Another editor's step pausing this window, if one is.
+    #[must_use]
+    pub fn step_pause(&self) -> Option<&craft_live::step::Pause> {
+        self.core.paused()
+    }
+
+    /// Whether the room takes steps now.
+    #[must_use]
+    pub fn steps_available(&self) -> bool {
+        self.core.steps_available()
+    }
+
+    /// The step transitions since the last call (the window's bar and latency marks).
+    pub fn take_step_events(&mut self) -> Vec<craft_live::step::StepEvent> {
+        self.core.take_step_events()
+    }
+
+    /// The page was hidden (`on`) or shown again: a hidden window is not waited for.
+    pub fn set_standby(&mut self, on: bool) {
+        self.core.set_standby(on);
+    }
+
+    /// The page is closing: a pause ends at once; what was kept goes out.
+    pub fn closing(&mut self, session: &mut Session) {
+        self.core.closing();
+        self.flush(session);
+    }
+}

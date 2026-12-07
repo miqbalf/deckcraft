@@ -63,6 +63,13 @@ impl Group {
         self.text_items == 0 && self.writes.is_empty()
     }
 
+    /// Whether it wrote `extras` keys: its Undo and Redo are then a step too, since only a step
+    /// writes them (design row 15).
+    #[must_use]
+    pub fn is_step(&self) -> bool {
+        self.writes.iter().any(|w| matches!(w.key, KeyRef::Extra(_)))
+    }
+
     /// Note a key write made in a command: the first `before` and the last `after` of a key count.
     pub(crate) fn note(&mut self, key: KeyRef, before: Option<Value>, after: Value) {
         match self.writes.iter_mut().find(|w| w.key == key) {
@@ -100,6 +107,7 @@ pub(crate) fn key_of(w: &PlannedWrite) -> Option<(KeyRef, bool)> {
         PlannedWrite::SetShape { id, key, .. } => Some((KeyRef::Shape(*id, key.clone()), false)),
         PlannedWrite::Del { target: Tomb::Slide(id), .. } => Some((KeyRef::Slide(*id, DEL.to_owned()), false)),
         PlannedWrite::Del { target: Tomb::Shape(id), .. } => Some((KeyRef::Shape(*id, DEL.to_owned()), false)),
+        PlannedWrite::SetExtra { key, .. } => Some((KeyRef::Extra(key.clone()), false)),
         PlannedWrite::Text { .. } => None,
     }
 }
@@ -135,6 +143,12 @@ impl UndoLog {
     #[must_use]
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// Whether the group Undo (`redo` false) or Redo would take next is a step's.
+    #[must_use]
+    pub fn next_is_step(&self, redo: bool) -> bool {
+        if redo { self.redo.last() } else { self.undo.last() }.is_some_and(Group::is_step)
     }
 
     pub(crate) fn offer(&self) -> Arc<Offer> {
@@ -212,18 +226,27 @@ impl Step {
     }
 }
 
-fn target_of(key: &KeyRef) -> Tomb {
+fn target_of(key: &KeyRef) -> Option<Tomb> {
     match key {
-        KeyRef::Slide(id, _) => Tomb::Slide(*id),
-        KeyRef::Shape(id, _) => Tomb::Shape(*id),
+        KeyRef::Slide(id, _) => Some(Tomb::Slide(*id)),
+        KeyRef::Shape(id, _) => Some(Tomb::Shape(*id)),
+        KeyRef::Extra(_) => None,
     }
 }
 
 /// The writes that put `kw.before` back; None when the step is skipped (counted and told).
 fn step_for(replica: &DeckDoc, kw: KeyWrite, uid: &str) -> Option<Step> {
-    let (KeyRef::Slide(_, k) | KeyRef::Shape(_, k)) = &kw.key;
+    if let KeyRef::Extra(key) = &kw.key {
+        // Back to the earlier JSON text, or removed: the file's value stands again.
+        let writes = kw.before.as_ref().map(|v| match v {
+            Value::String(text) => vec![PlannedWrite::SetExtra { key: key.clone(), text: text.clone() }],
+            other => vec![PlannedWrite::SetExtra { key: key.clone(), text: other.to_string() }],
+        });
+        return Some(Step { kw, writes });
+    }
+    let (KeyRef::Slide(_, k) | KeyRef::Shape(_, k) | KeyRef::Extra(k)) = &kw.key;
     let writes = if k == DEL {
-        let target = target_of(&kw.key);
+        let target = target_of(&kw.key)?;
         match &kw.before {
             // A new entry (None) or a restored one goes back to a tombstone.
             None | Some(Value::Bool(true)) => Some(vec![PlannedWrite::Del { target, del: true, by: uid.to_owned() }]),
@@ -252,6 +275,7 @@ fn step_for(replica: &DeckDoc, kw: KeyWrite, uid: &str) -> Option<Step> {
             vec![match &kw.key {
                 KeyRef::Slide(id, key) => PlannedWrite::SetSlide { id: *id, key: key.clone(), value: v.clone() },
                 KeyRef::Shape(id, key) => PlannedWrite::SetShape { id: *id, key: key.clone(), value: v.clone() },
+                KeyRef::Extra(key) => PlannedWrite::SetExtra { key: key.clone(), text: v.to_string() },
             }]
         })
     };
@@ -410,6 +434,7 @@ pub(crate) fn run(replica: &mut DeckDoc, g: Group, redo: bool, uid: &str) -> Res
         .filter_map(|w| match &w.key {
             KeyRef::Slide(id, _) => Some(*id),
             KeyRef::Shape(id, _) => slide_of(replica, *id),
+            KeyRef::Extra(_) => None,
         })
         .collect();
     ran.inverse.slides.extend(more);

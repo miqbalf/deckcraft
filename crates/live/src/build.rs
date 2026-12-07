@@ -57,6 +57,10 @@ impl<'a> Base<'a> {
 /// `edit.delete` and a remote delete remove them.
 #[must_use]
 pub fn deck_from_doc(base: &Presentation, doc: &DeckDoc) -> Presentation {
+    // The file with every step's presentation-level values over it: the truth for each key
+    // until a step wrote it ([`crate::extras`]).
+    let based = crate::extras::overlay(base, doc.extras());
+    let base = based.as_ref();
     let mut out = base.clone();
     let r = Rebuild::new(base, doc);
     let order = r.order();
@@ -110,7 +114,9 @@ impl<'a> Rebuild<'a> {
     /// The deck's sections and custom shows with the live slides `order` ([`crate::sections`]).
     pub(crate) fn sections(&self, order: &[SlideId]) -> (Vec<Section>, Vec<CustomShow>) {
         let base = self.base;
-        crate::sections::derive(base, order, |id| {
+        // Sections a step wrote are the ones the `section` keys count in, whatever the file had.
+        let stepped = self.doc.extras().contains_key(crate::extras::SECTIONS);
+        crate::sections::derive(base, order, stepped, |id| {
             self.doc.slide(id).and_then(|e| e.fields.get(SECTION).and_then(Value::as_u64)).and_then(|i| usize::try_from(i).ok())
         })
     }
@@ -159,6 +165,9 @@ impl<'a> Rebuild<'a> {
         for (k, v) in &e.fields {
             apply_slide_field(&mut slide, k, v);
         }
+        // A step's animations, comments and kept parts of the slide (before the notes, whose
+        // typing may still mark a notes slide).
+        crate::extras::apply_slide(&mut slide, self.doc.extras());
         if let Some(ps) = self.doc.text(TextTarget::Notes(id)) {
             let kept = keep_base(&slide.notes.paragraphs, ps);
             // Notes typed live need a notes slide to be saved in; an unchanged body keeps the

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::app::{DeckApp, Mapping, SentGroup};
 use crate::doc::{DeckDoc, DeckSeed, Tomb};
-use crate::gate::{Class, MEDIA_TEXT, NOT_YET_TEXT, class};
+use crate::gate::{Class, class};
 use crate::kind::{Deck, DeckEdit, DeckPos};
 use crate::remote::Targets;
 use crate::schema::MAX_SEED_BYTES;
@@ -96,8 +96,8 @@ type WallClock = Box<dyn FnMut() -> chrono::NaiveDateTime + Send>;
 /// A DeckCraft presentation edited live. Holds `LiveEditing<H, Deck>` directly, so the worker
 /// uses it as it is (Ruling D3).
 pub struct DeckLive<H: Hub> {
-    core: LiveEditing<H, Deck>,
-    map: Mapping,
+    pub(crate) core: LiveEditing<H, Deck>,
+    pub(crate) map: Mapping,
     clock: Arc<Mutex<Option<Clock>>>,
     pumps: f64,
     resync_told: bool,
@@ -107,6 +107,12 @@ pub struct DeckLive<H: Hub> {
     closed: bool,
     /// The person's local date and time, for the unmerged copy's name.
     wall: Option<WallClock>,
+    /// This window's step command that has not finished ([`crate::step`]).
+    pub(crate) step: Option<crate::step::Driving>,
+    /// Step commands waiting behind it, in order.
+    pub(crate) queued: std::collections::VecDeque<(String, Value)>,
+    /// A step failure told in this call, for the `run` on the stack.
+    pub(crate) step_failed: Option<String>,
 }
 
 impl<H: Hub> DeckLive<H> {
@@ -171,6 +177,7 @@ impl<H: Hub> DeckLive<H> {
             mine: None,
             undo: crate::undo::UndoLog::default(),
             resync_after: false,
+            stepping: false,
         };
         let mut live = DeckLive {
             core,
@@ -181,6 +188,9 @@ impl<H: Hub> DeckLive<H> {
             full_kept: false,
             closed: false,
             wall: None,
+            step: None,
+            queued: std::collections::VecDeque::new(),
+            step_failed: None,
         };
         if live.clock.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
             live.share_clock();
@@ -224,7 +234,7 @@ impl<H: Hub> DeckLive<H> {
         self.core.set_clock(Box::new(move || c.lock().unwrap_or_else(PoisonError::into_inner).as_mut().map_or(0.0, |f| f())));
     }
 
-    fn now(&mut self) -> f64 {
+    pub(crate) fn now(&mut self) -> f64 {
         self.clock.lock().unwrap_or_else(PoisonError::into_inner).as_mut().map_or(self.pumps, |f| f())
     }
 
@@ -232,7 +242,7 @@ impl<H: Hub> DeckLive<H> {
         if self.clock.lock().unwrap_or_else(PoisonError::into_inner).is_some() { HOLD_BUDGET_MS } else { HOLD_BUDGET_PUMPS }
     }
 
-    fn activate(&self, session: &mut Session) -> Result<(), String> {
+    pub(crate) fn activate(&self, session: &mut Session) -> Result<(), String> {
         let i =
             session.documents().iter().position(|d| d.uid == self.map.doc).ok_or_else(|| "The live presentation is not open any more".to_owned())?;
         if session.active_index() != Some(i) {
@@ -263,12 +273,18 @@ impl<H: Hub> DeckLive<H> {
             self.map.tombs.names.insert(craft_live::uid_of(&p.id).to_owned(), p.display.clone());
         }
         self.after(session, now);
+        // The room's answers to this window's step: run it once drained, start the next one.
+        if self.step.is_some() || !self.queued.is_empty() {
+            self.step_failed = None;
+            let _ = self.advance(session);
+            self.step_failed = None;
+        }
         peers
     }
 
     /// Lands what waited (held changes, the touched slides, a resync), clears the engine's
     /// history and ends a link whose replica fell behind for good.
-    fn after(&mut self, session: &mut Session, now: f64) {
+    pub(crate) fn after(&mut self, session: &mut Session, now: f64) {
         let r = {
             let mut app = DeckApp { session, map: &mut self.map, now };
             app.retry(self.core.live().doc())
@@ -403,7 +419,7 @@ impl<H: Hub> DeckLive<H> {
         self.map.held_since = Some(now);
     }
 
-    fn flush(&mut self, session: &mut Session) {
+    pub(crate) fn flush(&mut self, session: &mut Session) {
         let now = self.now();
         {
             let mut app = DeckApp { session, map: &mut self.map, now };
@@ -442,11 +458,16 @@ impl<H: Hub> DeckLive<H> {
         if self.closed {
             return Err(CLOSED_TEXT.to_owned());
         }
+        if self.is_step(id) {
+            // Every command the room does not share as it goes runs as a step (design 12).
+            self.allows(id).map_err(str::to_owned)?;
+            self.activate(session)?;
+            self.step_failed = None;
+            return self.start_step(session, id, params);
+        }
         match class(id) {
-            Class::NotYet => return Err(NOT_YET_TEXT.to_owned()),
-            Class::Media => return Err(MEDIA_TEXT.to_owned()),
             Class::Free | Class::History if !self.core.editable() => return Err(self.core.not_editable()),
-            Class::Free | Class::History | Class::Local => {}
+            Class::Free | Class::History | Class::Local | Class::Step => {}
         }
         self.activate(session)?;
         if id == "file.close" {
@@ -464,7 +485,10 @@ impl<H: Hub> DeckLive<H> {
         // A paste leaves out what the room can't share yet (pictures, video, audio, tables,
         // charts, slides' animations and comments) and says so, instead of being refused whole.
         let shared;
-        let params = if matches!(id, "edit.paste" | "edit.pasteSpecial") && (params.is_object() || params.is_null()) {
+        // While the room takes steps, a paste keeps everything: what the free writes cannot carry
+        // goes as a step (below).
+        let steps = self.core.steps_available() && self.core.editable();
+        let params = if !steps && matches!(id, "edit.paste" | "edit.pasteSpecial") && (params.is_object() || params.is_null()) {
             let mut p = params.clone();
             p["shareable"] = Value::Bool(true);
             shared = p;
@@ -475,6 +499,13 @@ impl<H: Hub> DeckLive<H> {
         let done = session.execute(id, params);
         self.flush(session);
         if let Some(why) = self.map.refused.take() {
+            // A shared command whose change the free writes cannot carry here (an animated slide
+            // copied, a deck with sections, media, a change too large for one update) was put
+            // back: it runs again as a step, so nothing is refused while the room takes steps.
+            if steps && net_refusal(&why) {
+                self.step_failed = None;
+                return self.start_step(session, id, params);
+            }
             return Err(why);
         }
         if let Ok(v) = &done
@@ -500,15 +531,27 @@ impl<H: Hub> DeckLive<H> {
     /// # Errors
     /// Why `id` is not available.
     pub fn allows(&self, id: &str) -> Result<(), &'static str> {
+        let step = self.is_step(id);
         match class(id) {
             Class::Local => Ok(()),
-            Class::NotYet => Err(NOT_YET_TEXT),
-            Class::Media => Err(MEDIA_TEXT),
-            Class::Free | Class::History if self.core.editable() => Ok(()),
-            Class::Free | Class::History if matches!(self.core.status(), LiveStatus::ReadOnly) => Err(READ_ONLY_TEXT),
+            _ if step && self.core.editable() && !self.core.steps_available() => {
+                Err(crate::step::steps_off_text(self.core.steps_off_reason(), id))
+            }
+            Class::Free | Class::History | Class::Step if self.core.editable() => Ok(()),
+            _ if matches!(self.core.status(), LiveStatus::ReadOnly) => Err(READ_ONLY_TEXT),
             // Live or reconnecting, but too much waits to be sent (C9).
-            Class::Free | Class::History if self.core.not_editable() == craft_live::BUFFER_FULL => Err(craft_live::BUFFER_FULL),
-            Class::Free | Class::History => Err(PAUSED_TEXT),
+            _ if self.core.not_editable() == craft_live::BUFFER_FULL => Err(craft_live::BUFFER_FULL),
+            _ => Err(PAUSED_TEXT),
+        }
+    }
+
+    /// Whether `id` runs as a step now: a [`Class::Step`] command, and Undo or Redo of a step.
+    #[must_use]
+    pub fn is_step(&self, id: &str) -> bool {
+        match class(id) {
+            Class::Step => true,
+            Class::History => self.map.undo.next_is_step(id == "edit.redo"),
+            Class::Free | Class::Local => false,
         }
     }
 
@@ -703,6 +746,19 @@ impl<H: Hub> DeckLive<H> {
             Arc::make_mut(&mut st.doc).id_block = None;
         }
     }
+}
+
+/// Whether `why` is the safety net's (or the frame's) refusal of a change the free writes cannot
+/// carry, which a step carries.
+fn net_refusal(why: &str) -> bool {
+    [
+        crate::gate::NOT_YET_TEXT,
+        crate::gate::MEDIA_TEXT,
+        crate::net::COPY_UNSHARED_TEXT,
+        crate::net::SECTIONS_TEXT,
+        crate::app::EDIT_TOO_LARGE_TEXT,
+    ]
+    .contains(&why)
 }
 
 /// `ms` on the session's clock read as Unix time (a web host's page clock), when nothing better

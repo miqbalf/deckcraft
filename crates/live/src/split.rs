@@ -50,6 +50,12 @@ pub enum PlannedWrite {
         target: TextTarget,
         ops: Vec<TextOp>,
     },
+    /// One `extras` key, as its JSON text (`"null"`: a removed entry). Written only by a step
+    /// ([`crate::extras`]).
+    SetExtra {
+        key: String,
+        text: String,
+    },
 }
 
 /// The entry a write belongs to.
@@ -57,6 +63,8 @@ pub enum PlannedWrite {
 enum Owner {
     Slide(SlideId),
     Shape(ShapeId),
+    /// The `extras` root (a step's op is one update however it is cut).
+    Extras,
 }
 
 impl PlannedWrite {
@@ -69,6 +77,7 @@ impl PlannedWrite {
             PlannedWrite::SetShape { id, key, value } => t.set_shape(*id, key, value.clone()),
             PlannedWrite::Del { target, del, by } => t.set_del(*target, *del, by),
             PlannedWrite::Text { target, ops } => t.text_ops(target.clone(), ops),
+            PlannedWrite::SetExtra { key, text } => t.set_extra(key, text),
         }
     }
 
@@ -80,6 +89,7 @@ impl PlannedWrite {
             PlannedWrite::SetShape { id, .. } | PlannedWrite::Text { target: TextTarget::Shape(id), .. } => Owner::Shape(*id),
             PlannedWrite::Del { target: Tomb::Slide(id), .. } => Owner::Slide(*id),
             PlannedWrite::Del { target: Tomb::Shape(id), .. } => Owner::Shape(*id),
+            PlannedWrite::SetExtra { .. } => Owner::Extras,
         }
     }
 
@@ -103,6 +113,7 @@ impl PlannedWrite {
             }
             PlannedWrite::Del { by, .. } => ITEM * 2 + by.len(),
             PlannedWrite::Text { ops, .. } => ops.iter().map(op_size).sum(),
+            PlannedWrite::SetExtra { key, text } => ITEM + key.len() + text.len() + 10,
         }
     }
 }

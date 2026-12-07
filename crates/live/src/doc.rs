@@ -25,7 +25,7 @@ use serde_json::Value;
 
 use crate::order;
 use crate::schema::{
-    BACKGROUND, BODY, CLICK, COLOR_MAP, DECORATIVE, DEL, DEL_BY, DESCR, EFFECTS, FILL, GEOM, HIDDEN, HOVER, KEEP, KIND, LAYOUT, LINE, LOCKED, META,
+    BACKGROUND, BODY, CLICK, COLOR_MAP, DECORATIVE, DEL, DEL_BY, DESCR, EFFECTS, EXTRAS, FILL, GEOM, HIDDEN, HOVER, KEEP, KIND, LAYOUT, LINE, LOCKED, META,
     META_BASE, NAME, NOTES, NOTES_BODY, PARENT, PH, POS, SECTION, SHAPE_FIELDS, SHAPES, SHOW_MASTER, SLIDE, SLIDE_FIELDS, SLIDES, STYLE, TEXT,
     TEXT_BOX, TITLE, TRANSITION, XFRM, Z, hex, id_key, parse_key, unhex32,
 };
@@ -55,6 +55,8 @@ pub enum DeckChange {
     /// A slide's speaker notes.
     Notes(SlideId),
     Meta,
+    /// `extras` keys a step wrote ([`crate::extras`]).
+    Extras(Vec<String>),
 }
 
 /// A text body in the document.
@@ -118,6 +120,8 @@ pub enum Tomb {
 pub enum KeyRef {
     Slide(SlideId, String),
     Shape(ShapeId, String),
+    /// A key of the `extras` root: its value is JSON text.
+    Extra(String),
 }
 
 /// The `body` key: a text body without its paragraphs.
@@ -307,6 +311,7 @@ enum Seen {
     Text(ShapeId),
     Notes(SlideId),
     Meta,
+    Extra(String),
 }
 
 #[derive(Clone)]
@@ -314,11 +319,19 @@ struct Roots {
     meta: MapRef,
     slides: MapRef,
     shapes: MapRef,
+    extras: MapRef,
 }
 
 impl Roots {
+    /// The schema's roots. Typing a root adds no item, so the seed's state is the same with
+    /// `extras` as without it (schema revision 3).
     fn of(doc: &Doc) -> Roots {
-        Roots { meta: doc.get_or_insert_map(META), slides: doc.get_or_insert_map(SLIDES), shapes: doc.get_or_insert_map(SHAPES) }
+        Roots {
+            meta: doc.get_or_insert_map(META),
+            slides: doc.get_or_insert_map(SLIDES),
+            shapes: doc.get_or_insert_map(SHAPES),
+            extras: doc.get_or_insert_map(EXTRAS),
+        }
     }
 
     fn entry<T: ReadTxn>(root: &MapRef, txn: &T, id: u32) -> Option<MapRef> {
@@ -352,6 +365,9 @@ pub struct DeckDoc {
     /// replica built from the state reads exactly as a live one.
     slide_junk: BTreeMap<SlideId, BTreeSet<&'static str>>,
     shape_junk: BTreeMap<ShapeId, BTreeSet<&'static str>>,
+    /// The `extras` values that read as JSON, by key; a key holding junk is left out (logged),
+    /// so the file's value stands for it.
+    extras: BTreeMap<String, Value>,
 }
 
 impl DeckDoc {
@@ -370,13 +386,33 @@ impl DeckDoc {
         });
         let sink = Arc::clone(&seen);
         roots.meta.observe_deep(OBSERVER, move |_, _| push_seen(&sink, vec![Seen::Meta]));
+        let sink = Arc::clone(&seen);
+        roots.extras.observe_deep(OBSERVER, move |txn, events| {
+            let found: Vec<Seen> = events
+                .iter()
+                .flat_map(|e| match (e, e.path().front()) {
+                    (Event::Map(m), None) => m.keys(txn).keys().map(|k| Seen::Extra(k.to_string())).collect::<Vec<_>>(),
+                    (_, Some(PathSegment::Key(k))) => vec![Seen::Extra(k.to_string())],
+                    _ => Vec::new(),
+                })
+                .collect();
+            push_seen(&sink, found);
+        });
         let scope = roots.clone();
         let y = YReplica::assemble(doc, client, move |doc, undo| {
             undo.expand_scope(doc, &scope.slides);
             undo.expand_scope(doc, &scope.shapes);
         });
-        let mut d =
-            DeckDoc { y, roots, seen, slides: BTreeMap::new(), shapes: BTreeMap::new(), slide_junk: BTreeMap::new(), shape_junk: BTreeMap::new() };
+        let mut d = DeckDoc {
+            y,
+            roots,
+            seen,
+            slides: BTreeMap::new(),
+            shapes: BTreeMap::new(),
+            slide_junk: BTreeMap::new(),
+            shape_junk: BTreeMap::new(),
+            extras: BTreeMap::new(),
+        };
         d.index_all();
         d
     }
@@ -386,6 +422,7 @@ impl DeckDoc {
         let txn = self.y.doc().transact();
         let slides: Vec<u32> = self.roots.slides.keys(&txn).filter_map(parse_key).collect();
         let shapes: Vec<u32> = self.roots.shapes.keys(&txn).filter_map(parse_key).collect();
+        let extras: Vec<String> = self.roots.extras.keys(&txn).map(str::to_owned).collect();
         drop(txn);
         for id in slides {
             self.reindex_slide(SlideId(id));
@@ -393,6 +430,43 @@ impl DeckDoc {
         for id in shapes {
             self.reindex_shape(ShapeId(id));
         }
+        for k in extras {
+            self.reindex_extra(&k);
+        }
+    }
+
+    /// Read one `extras` key again: JSON text that parses, or left out (the file's value stands).
+    fn reindex_extra(&mut self, key: &str) {
+        let txn = self.y.doc().transact();
+        let v = match self.roots.extras.get(&txn, key) {
+            None => None,
+            Some(Out::Any(Any::String(text))) => match serde_json::from_str::<Value>(&text) {
+                Ok(v) => Some(v),
+                Err(_) => {
+                    log::warn!("deckcraft-live: an extras value does not read; the file's is used");
+                    None
+                }
+            },
+            Some(_) => {
+                log::warn!("deckcraft-live: an extras value is not JSON text; the file's is used");
+                None
+            }
+        };
+        drop(txn);
+        match v {
+            Some(v) => {
+                self.extras.insert(key.to_owned(), v);
+            }
+            None => {
+                self.extras.remove(key);
+            }
+        }
+    }
+
+    /// The `extras` values that read, by key ([`crate::extras`]); `null` is a removed entry.
+    #[must_use]
+    pub fn extras(&self) -> &BTreeMap<String, Value> {
+        &self.extras
     }
 
     fn reindex_slide(&mut self, id: SlideId) {
@@ -482,6 +556,7 @@ impl DeckDoc {
             match s {
                 Seen::Slide(id) => self.reindex_slide(*id),
                 Seen::Shape(id) => self.reindex_shape(*id),
+                Seen::Extra(k) => self.reindex_extra(k),
                 Seen::Text(_) | Seen::Notes(_) | Seen::Meta => {}
             }
         }
@@ -658,6 +733,7 @@ impl DeckDoc {
         let mut texts = Vec::new();
         let mut notes = Vec::new();
         let mut meta = false;
+        let mut extras = Vec::new();
         for s in seen {
             match s {
                 Seen::Slide(id) => slides.push(id),
@@ -665,11 +741,15 @@ impl DeckDoc {
                 Seen::Text(id) => texts.push(DeckChange::Text(id)),
                 Seen::Notes(id) => notes.push(DeckChange::Notes(id)),
                 Seen::Meta => meta = true,
+                Seen::Extra(k) => extras.push(k),
             }
         }
         let mut out = Vec::new();
         if meta {
             out.push(DeckChange::Meta);
+        }
+        if !extras.is_empty() {
+            out.push(DeckChange::Extras(extras));
         }
         if !slides.is_empty() {
             out.push(DeckChange::Slides(slides));
@@ -875,12 +955,27 @@ impl DeckTxn<'_> {
         }
     }
 
-    /// The value at a latest-wins key now, as JSON; None when absent or a nested type.
+    /// Write `extras` key `key` as the JSON text `text` (`"null"`: a removed entry). Only a step
+    /// writes it ([`crate::extras`]).
+    pub fn set_extra(&mut self, key: &str, text: &str) {
+        let roots = self.roots;
+        roots.extras.insert(&mut self.txn, key, Any::from(text));
+    }
+
+    /// The value at a latest-wins key now, as JSON; None when absent or a nested type. An
+    /// `extras` key reads as its JSON text, a string.
     #[must_use]
     pub fn read(&self, key: KeyRef) -> Option<Value> {
         let (root, id, k) = match &key {
             KeyRef::Slide(id, k) => (&self.roots.slides, id.0, k),
             KeyRef::Shape(id, k) => (&self.roots.shapes, id.0, k),
+            KeyRef::Extra(k) => {
+                return match self.roots.extras.get(&self.txn, k)? {
+                    Out::Any(Any::String(s)) => Some(Value::String(s.to_string())),
+                    Out::Any(a) => Some(wire_json(&a)),
+                    _ => None,
+                };
+            }
         };
         match Roots::entry(root, &self.txn, id)?.get(&self.txn, k)? {
             Out::Any(a) => Some(wire_json(&a)),
@@ -894,6 +989,11 @@ impl DeckTxn<'_> {
         let (target, k) = match key {
             KeyRef::Slide(id, k) => (Tomb::Slide(*id), k),
             KeyRef::Shape(id, k) => (Tomb::Shape(*id), k),
+            KeyRef::Extra(k) => {
+                let roots = self.roots;
+                roots.extras.remove(&mut self.txn, k);
+                return;
+            }
         };
         if let Some(m) = self.entry(target) {
             m.remove(&mut self.txn, k);
@@ -919,7 +1019,7 @@ fn texts_in(seen: &[Seen]) -> Vec<TextTarget> {
         let t = match s {
             Seen::Text(id) => TextTarget::Shape(*id),
             Seen::Notes(id) => TextTarget::Notes(*id),
-            Seen::Slide(_) | Seen::Shape(_) | Seen::Meta => continue,
+            Seen::Slide(_) | Seen::Shape(_) | Seen::Meta | Seen::Extra(_) => continue,
         };
         if !out.contains(&t) {
             out.push(t);

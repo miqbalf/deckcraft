@@ -41,6 +41,9 @@ impl Targets {
                 DeckChange::Notes(id) => {
                     t.slides.insert(*id);
                 }
+                // A step's slide values rebuild their slide; presentation-level ones resync the
+                // whole deck ([`crate::app`]).
+                DeckChange::Extras(keys) => t.whole.extend(crate::extras::slides_named(keys)),
                 DeckChange::Meta => {}
             }
         }
@@ -172,7 +175,8 @@ pub(crate) fn land(
 
 fn rebuild_into(ctx: &mut RemoteCtx, base: &Presentation, replica: &DeckDoc, t: &Targets) {
     let cur = ctx.presentation();
-    let r = Rebuild::new(base, replica);
+    let based = crate::extras::overlay(base, replica.extras());
+    let r = Rebuild::new(&based, replica);
     let order = r.order();
     let mut affected: BTreeSet<SlideId> = t.slides.iter().chain(&t.whole).copied().collect();
     affected.extend(slides_holding(cur, &t.shapes));

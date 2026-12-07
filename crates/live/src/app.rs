@@ -4,12 +4,13 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use craft_collab::Replica as _;
 use craft_live::{Landed, LiveApp, LocalError};
 use deckcraft_engine::{EngineError, Session};
 use deckcraft_model::{IdBlock, Presentation, ShapeId, SlideId};
 use serde_json::Value;
 
-use crate::doc::{DeckChange, DeckDoc, TextTarget, Tomb};
+use crate::doc::{DeckChange, DeckDoc, KeyRef, TextTarget, Tomb};
 use crate::kind::{Deck, DeckCaret, DeckEdit};
 use crate::local::plan;
 use crate::net::unshared;
@@ -99,6 +100,9 @@ pub(crate) struct Mapping {
     /// Commands made after an Undo in the same batch were dropped: the engine is rebuilt from
     /// the replica once the batch landed.
     pub resync_after: bool,
+    /// The batch is a step's ([`crate::step`]): the step's check replaces the safety net, and
+    /// `extras` values may be written.
+    pub stepping: bool,
 }
 
 impl Mapping {
@@ -259,7 +263,7 @@ impl DeckApp<'_> {
                 DeckChange::Notes(id) => {
                     targets.insert(Tomb::Slide(*id));
                 }
-                DeckChange::Meta => {}
+                DeckChange::Meta | DeckChange::Extras(_) => {}
             }
         }
         for t in targets {
@@ -381,6 +385,13 @@ impl DeckApp<'_> {
     fn history(&mut self, replica: &mut DeckDoc, redo: bool, updates: &mut Vec<Vec<u8>>) -> Result<(), LocalError> {
         let m = &mut *self.map;
         let Some(g) = m.undo.take(redo) else { return Ok(()) };
+        if g.is_step() && !m.stepping {
+            // Only a step writes `extras`: the gate runs this Undo as one; reached otherwise (the
+            // engine's hook without the gate), it is not made.
+            m.undo.untake(redo, g);
+            m.notices.push(Notice { text: crate::step::STEP_FAILED_TEXT.to_owned(), restore: None });
+            return Ok(());
+        }
         // Kept to put back when nothing could be written (L6 review M2).
         let kept = g.clone();
         let ran = match crate::undo::run(replica, g, redo, &m.uid) {
@@ -421,6 +432,13 @@ impl DeckApp<'_> {
             }
         }
         let slides = ran.inverse.slides.clone();
+        // A step's values went back: a slide's own rebuild that slide, presentation-level ones the
+        // whole deck.
+        let extras: Vec<String> = ran.inverse.writes.iter().filter_map(|w| if let KeyRef::Extra(k) = &w.key { Some(k.clone()) } else { None }).collect();
+        if crate::extras::any_deck_level(&extras) {
+            m.resync_after = true;
+        }
+        m.touched.whole.extend(crate::extras::slides_named(&extras));
         if !ran.updates.is_empty() {
             m.sent.push(SentGroup {
                 slides: slides.iter().copied().collect(),
@@ -449,13 +467,23 @@ impl DeckApp<'_> {
             return Err(LocalError::Refused(craft_live::CONNECTING.to_owned()));
         }
         // The safety net, over the whole batch: nothing is written unless all of it is shared.
-        for c in &ours {
-            if let Some(why) = unshared(&c.before, &c.after) {
-                m.refused = Some(why.to_owned());
-                return Err(LocalError::Refused(why.to_owned()));
+        // A step's batch has the step's own check instead (below).
+        if !m.stepping {
+            for c in &ours {
+                if let Some(why) = unshared(&c.before, &c.after) {
+                    m.refused = Some(why.to_owned());
+                    return Err(LocalError::Refused(why.to_owned()));
+                }
             }
         }
-        let plans: Vec<_> = ours.iter().map(|c| plan(replica, c, m.space, &m.uid)).collect();
+        let mut plans: Vec<_> = ours.iter().map(|c| plan(replica, c, m.space, &m.uid)).collect();
+        if m.stepping
+            && let Err(why) = step_values(replica, &m.base, m.space, &ours, &mut plans)
+        {
+            log::warn!("deckcraft-live: a step's change could not be shared: {why}");
+            m.refused = Some(why.clone());
+            return Err(LocalError::Refused(why));
+        }
         // A drop on a shape a peer deleted is refused with the deleter's name (Ruling D6); typed
         // text still lands in the tombstone (spec "delete beats edit").
         for (c, p) in ours.iter().zip(&plans) {
@@ -482,7 +510,8 @@ impl DeckApp<'_> {
             .iter()
             .map(|ps| ps.iter().map(|part| wire_bound(part.iter().map(crate::split::PlannedWrite::size).sum())).max().unwrap_or(0))
             .collect();
-        if bounds.iter().any(|b| *b > WIRE_LIMIT) {
+        // A step's op is one fenced update under the room's own cap, checked by craft-live.
+        if !m.stepping && bounds.iter().any(|b| *b > WIRE_LIMIT) {
             m.refused = Some(EDIT_TOO_LARGE_TEXT.to_owned());
             return Err(LocalError::Refused(EDIT_TOO_LARGE_TEXT.to_owned()));
         }
@@ -579,6 +608,41 @@ impl DeckApp<'_> {
     }
 }
 
+/// A step's `extras` values added to each plan, and the whole checked: the plans written to a
+/// copy of the replica rebuild exactly the deck each command left (design 12: the generic
+/// difference is total). Nothing is written to `replica`.
+fn step_values(
+    replica: &DeckDoc,
+    base: &Presentation,
+    space: u32,
+    ours: &[&deckcraft_engine::Edited],
+    plans: &mut [crate::local::Planned],
+) -> Result<(), String> {
+    let mut all = Vec::new();
+    for (c, p) in ours.iter().zip(plans.iter_mut()) {
+        let values = crate::extras::diff(&c.before, &c.after).map_err(|e| e.to_string())?;
+        let keys: Vec<String> = values.iter().map(|(k, _)| k.clone()).collect();
+        p.slides.extend(crate::extras::slides_named(&keys));
+        p.writes.extend(crate::extras::planned(&values));
+        all.extend(p.writes.iter().cloned());
+    }
+    let Some(last) = ours.last() else { return Ok(()) };
+    let mut fork = DeckDoc::from_state(&replica.state()).map_err(|e| e.to_string())?;
+    fork.set_client(space).map_err(|e| e.to_string())?;
+    fork.write(false, |t| {
+        for w in &all {
+            w.write(t);
+        }
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
+    let rebuilt = crate::build::deck_from_doc(base, &fork);
+    match crate::extras::deck_differs(&rebuilt, &last.after) {
+        Some(part) => Err(format!("{part} would differ for the other editors")),
+        None => Ok(()),
+    }
+}
+
 impl LiveApp<Deck> for DeckApp<'_> {
     fn local(&mut self, replica: &mut DeckDoc, edits: &[DeckEdit]) -> Result<Vec<Vec<u8>>, LocalError> {
         self.map.scene.set_view(Some(replica.view()));
@@ -618,6 +682,11 @@ impl LiveApp<Deck> for DeckApp<'_> {
     fn apply(&mut self, replica: &DeckDoc, changes: &[DeckChange]) -> Result<(), String> {
         self.map.scene.set_view(Some(replica.view()));
         self.note_deletes(replica, changes);
+        // A step's presentation-level values (theme, masters, size, media...) change what every
+        // slide shows: the whole deck is rebuilt from the replica.
+        if changes.iter().any(|c| matches!(c, DeckChange::Extras(keys) if crate::extras::any_deck_level(keys))) {
+            return self.resync(replica);
+        }
         self.land_or_hold(replica, Targets::from_changes(changes))
     }
 

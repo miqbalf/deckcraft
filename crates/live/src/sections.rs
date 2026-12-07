@@ -37,15 +37,17 @@ pub fn index_of(p: &Presentation) -> HashMap<SlideId, usize> {
 
 /// The sections and custom shows of the deck with the slides `order`, over `base`. `key` is a
 /// slide's `section` key when it has a good one (an index into the base's sections).
+/// `stepped`: the sections are a step's ([`crate::extras::SECTIONS`]), which lists the slides as
+/// that step left them, so they are taken as consistent.
 #[must_use]
-pub fn derive(base: &Presentation, order: &[SlideId], key: impl Fn(SlideId) -> Option<usize>) -> (Vec<Section>, Vec<CustomShow>) {
+pub fn derive(base: &Presentation, order: &[SlideId], stepped: bool, key: impl Fn(SlideId) -> Option<usize>) -> (Vec<Section>, Vec<CustomShow>) {
     let alive: HashSet<SlideId> = order.iter().copied().collect();
     let shows = base
         .custom_shows
         .iter()
         .map(|c| CustomShow { name: c.name.clone(), slides: c.slides.iter().copied().filter(|id| alive.contains(id)).collect() })
         .collect();
-    if base.sections.is_empty() || !consistent(base) {
+    if base.sections.is_empty() || !(stepped || consistent(base)) {
         // Nothing moves live in such a deck (the net refuses it): the base's, less what is gone.
         let sections = base
             .sections
