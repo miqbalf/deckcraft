@@ -16,7 +16,10 @@
 //! User-facing lines are English keys; [`tr`] is where DeckCraft's translation lookup goes once it
 //! has one. The keys this module adds are [`ENGLISH_KEYS`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+mod id;
 
 use craft_collab::{ClientMsg, Hub, ServerMsg};
 use craft_live::LiveStatus;
@@ -122,12 +125,46 @@ pub const ENGLISH_KEYS: &[&str] = &[
     COPY_SAVED_TEXT,
     COPY_FAILED_TEXT,
     FULL_COPY_TEXT,
+    KEPT_TEXT,
 ];
 
-/// The translation lookup for an English key. DeckCraft has no translation catalogue yet, so this
-/// is English as it stands; every live line goes through it so a catalogue needs one change.
+/// Said when a command is kept while another editor's step runs: `{name}`.
+pub const KEPT_TEXT: &str = "Your command will run once {name}'s change is done.";
+
+/// How many commands are kept while another editor's step runs (design 4.2).
+pub const KEPT_MAX: usize = 512;
+
+/// The live lines in Indonesian ([`set_language`]); English otherwise.
+static INDONESIAN: AtomicBool = AtomicBool::new(false);
+
+/// The interface language for the live lines: `id*` gives Bahasa Indonesia, anything else
+/// English. Native hosts take it from the system ([`language_from_env`]); the web host from the
+/// page's `navigator.language`.
+pub fn set_language(code: &str) {
+    INDONESIAN.store(code.trim().to_ascii_lowercase().starts_with("id"), Ordering::Relaxed);
+}
+
+/// The system's language as `LC_ALL`, `LC_MESSAGES`, `LANGUAGE` or `LANG` name it.
+pub fn language_from_env() {
+    for k in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+        if let Ok(v) = std::env::var(k)
+            && !v.trim().is_empty()
+        {
+            set_language(&v);
+            return;
+        }
+    }
+}
+
+/// The translation lookup for an English key: Bahasa Indonesia when it is the language and the
+/// key has a row ([`id::ID`], mirrored in craft-i18n), else English.
 #[must_use]
 pub fn tr(key: &str) -> &str {
+    if INDONESIAN.load(Ordering::Relaxed)
+        && let Some((_, t)) = id::ID.iter().find(|(k, _)| *k == key)
+    {
+        return t;
+    }
     key
 }
 
@@ -217,6 +254,11 @@ pub struct LiveUi {
     moved: HashMap<String, (u64, f64)>,
     /// The room's newest save marker and the local time (`HH:MM`) this window first saw it.
     saved: Option<(String, String)>,
+    /// Commands kept while another editor's step runs, replayed in order once it is over.
+    kept: VecDeque<(String, Value)>,
+    /// When the current pause began, and when this window's own step began (the live clock, ms).
+    pause_since: Option<f64>,
+    own_since: Option<f64>,
 }
 
 impl LiveUi {
@@ -231,6 +273,9 @@ impl LiveUi {
             sent: None,
             moved: HashMap::new(),
             saved: None,
+            kept: VecDeque::new(),
+            pause_since: None,
+            own_since: None,
         }
     }
 
@@ -279,6 +324,7 @@ impl LiveUi {
     #[must_use]
     pub fn pump(&mut self, session: &mut Session) -> Option<((String, Vec<u8>), bool)> {
         self.peers = self.live.pump(session);
+        self.see_steps(session);
         let ids: Vec<String> = self.peers.iter().map(|p| p.id.clone()).collect();
         self.colours = ids.iter().cloned().zip(colours_for(&ids)).collect();
         self.bar.set(self.peers.iter().map(|p| Badge::new(p.id.clone(), badge_name(p))).collect());
@@ -327,6 +373,19 @@ impl LiveUi {
     /// # Errors
     /// The refusal, or the command's own error, for the person.
     pub fn run(&mut self, session: &mut Session, id: &str, params: &Value) -> Result<Value, String> {
+        // While another editor's step runs, a command that edits is kept and replayed in order
+        // once it is over (design 4.2); one that changes nothing runs now.
+        if let Some(p) = self.live.step_pause()
+            && deckcraft_live::gate::class(id) != deckcraft_live::gate::Class::Local
+            && deckcraft_engine::find_command(id).is_some()
+        {
+            if self.kept.len() >= KEPT_MAX {
+                return Err(tr(deckcraft_live::step::STEP_FAILED_TEXT).to_owned());
+            }
+            let name = p.holder.clone();
+            self.kept.push_back((id.to_owned(), params.clone()));
+            return Ok(json!({"kept": true, "status": fill(KEPT_TEXT, &[("name", &name)])}));
+        }
         let r = match self.gate(session, id) {
             Err(why) => Err(tr(why).to_owned()),
             Ok(()) => self.live.run(session, id, params).map_err(|e| tr(&e).to_owned()),
@@ -350,7 +409,9 @@ impl LiveUi {
             .iter()
             .find(|d| d.uid == self.live.doc())
             .is_some_and(|d| !d.doc.sections.is_empty() || !d.doc.custom_shows.is_empty());
-        if sections && (SLIDE_MOVES.contains(&engine) || moves_slides(session, engine)) {
+        // While the room takes steps such a command runs as one ([`DeckLive::run`]).
+        let steps = self.live.steps_available() && self.live.editable();
+        if sections && !steps && (SLIDE_MOVES.contains(&engine) || moves_slides(session, engine)) {
             return Err(SECTIONS_TEXT);
         }
         self.live.allows(engine).map_err(|why| self.why_not(why))
@@ -413,6 +474,9 @@ impl LiveUi {
             "unconfirmed": self.live.core().live().unconfirmed_edits(),
             "peers": peers,
             "notice": self.notices.last().map(|n| tr(&n.text).to_owned()),
+            "steps": self.live.steps_available(),
+            "step": self.step_line(),
+            "kept": self.kept.len(),
         })
     }
 
@@ -424,6 +488,58 @@ impl LiveUi {
         let r = self.live.restore(session, target).map_err(|e| tr(&e).to_owned());
         self.take_notices();
         r
+    }
+
+    /// The step lines' clocks, and the kept commands replayed once a pause is over.
+    fn see_steps(&mut self, session: &mut Session) {
+        let now = self.live.now_ms();
+        let paused = self.live.step_pause().is_some();
+        match (paused, self.pause_since) {
+            (true, None) => self.pause_since = Some(now),
+            (false, Some(_)) => self.pause_since = None,
+            _ => {}
+        }
+        match (self.live.step_waiting().is_some(), self.own_since) {
+            (true, None) => self.own_since = Some(now),
+            (false, Some(_)) => self.own_since = None,
+            _ => {}
+        }
+        // Drained after the step machine has its events: the window reads state, not events.
+        let _ = self.live.take_step_events();
+        if !paused {
+            while let Some((id, params)) = self.kept.pop_front() {
+                if let Err(e) = self.run(session, &id, &params) {
+                    self.push_notice(Notice { text: e, restore: None });
+                }
+                if self.live.step_pause().is_some() {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The line the strip shows for a step, if one runs: another editor's (this window is
+    /// paused), or this window's own while it waits behind one or takes longer than 400 ms.
+    #[must_use]
+    pub fn step_line(&self) -> Option<String> {
+        use deckcraft_live::step::{STEP_MAKING_TEXT, STEP_PAUSED_TEXT, STEP_STILL_TEXT, STEP_WAITING_TEXT, what_of};
+        let now = self.live.now_ms();
+        if let Some(p) = self.live.step_pause() {
+            let long = self.pause_since.is_some_and(|t| now - t > 3_000.0);
+            let key = if long { STEP_STILL_TEXT } else { STEP_PAUSED_TEXT };
+            return Some(fill(key, &[("name", &p.holder), ("what", tr(what_of(&p.kind)))]));
+        }
+        match self.live.step_waiting() {
+            Some((_, Some(holder))) => Some(fill(STEP_WAITING_TEXT, &[("name", holder)])),
+            Some((_, None)) if self.own_since.is_some_and(|t| now - t > 400.0) => Some(tr(STEP_MAKING_TEXT).to_owned()),
+            _ => None,
+        }
+    }
+
+    /// How many commands wait for another editor's step to end.
+    #[must_use]
+    pub fn kept(&self) -> usize {
+        self.kept.len()
     }
 
     fn colour(&self, peer: &Peer) -> Color32 {
@@ -826,6 +942,7 @@ pub(crate) fn status_strip(app: &mut SlideApp, ui: &mut Ui) {
     let lu = app.live.as_ref().filter(|l| app.backstage.is_none() && l.applies(&app.session));
     let t = Tokens::get(ui.ctx());
     let status = lu.map(LiveUi::status_line);
+    let step = lu.and_then(LiveUi::step_line);
     let notice = lu.and_then(|l| l.notices.last().cloned());
     let bar = lu.map(|l| l.bar.clone());
     let mut act = None;
@@ -839,6 +956,13 @@ pub(crate) fn status_strip(app: &mut SlideApp, ui: &mut Ui) {
                     if let Some(tip) = tip {
                         s.on_hover_text(tip);
                     }
+                }
+                if let Some(line) = &step {
+                    // A status: screen readers announce it politely and focus stays where it is
+                    // (design 4.3); text, not colour alone, carries it.
+                    ui.add_space(16.0);
+                    let l = ui.add(egui::Label::new(egui::RichText::new(format!("⏳ {line}")).size(12.0).color(t.text)));
+                    l.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, line));
                 }
                 if copy_waiting {
                     ui.add_space(16.0);

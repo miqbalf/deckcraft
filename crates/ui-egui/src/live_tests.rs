@@ -78,6 +78,8 @@ struct Room {
     h: Harness<'static, SlideApp>,
     bob: Bob,
     clock: Arc<AtomicU64>,
+    /// The step-capable saver of a room that takes steps ([`Room::stepping`]).
+    saver: Option<Bob>,
 }
 
 impl Room {
@@ -112,7 +114,45 @@ impl Room {
         let c = clock.clone();
         live.set_clock(Box::new(move || c.load(Ordering::Relaxed) as f64));
 
-        let mut room = Room { relay, ann_hub, h, bob: Bob { live, session }, clock };
+        let mut room = Room { relay, ann_hub, h, bob: Bob { live, session }, clock, saver: None };
+        room.settle();
+        room
+    }
+
+    /// Ann and Bob on a build that takes steps, with a step-capable saver: the room takes steps.
+    fn stepping(bytes: &[u8]) -> Room {
+        let relay = MemRelay::with_steps();
+        let clock = Arc::new(AtomicU64::new(0));
+        let c = clock.clone();
+        relay.set_clock(move || c.load(Ordering::Relaxed) as f64);
+        let base = BaseFile { bytes, name: NAME, expected_sha256: None };
+        let start = |uid: &str, display: &str, caps: &[&str], session: &mut Session| {
+            let hub = relay.connect_with_caps(uid, display, true, caps);
+            let mut live = DeckLive::start(hub, ROOM, &base, Access::Edit, uid, session).unwrap();
+            let c = clock.clone();
+            live.set_clock(Box::new(move || c.load(Ordering::Relaxed) as f64));
+            live
+        };
+        let hub = relay.connect_with_caps("ann", "Ann", true, &["steps"]);
+        let ann_hub = hub.clone();
+        let mut session = Session::new();
+        let mut live = DeckLive::start(BoxHub(Box::new(hub)), ROOM, &base, Access::Edit, "ann", &mut session).unwrap();
+        let c = clock.clone();
+        live.set_clock(Box::new(move || c.load(Ordering::Relaxed) as f64));
+        let app = SlideApp::new(session, Services { live: Some(live), ..Services::default() });
+        let h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        let mut bs = Session::new();
+        let bob = start("bob", "Bob", &["steps"], &mut bs);
+        let mut ss = Session::new();
+        let saver = start(craft_live::SERVICE_UID, "Saver", &["step"], &mut ss);
+        let mut room =
+            Room { relay: relay.clone(), ann_hub, h, bob: Bob { live: bob, session: bs }, clock, saver: Some(Bob { live: saver, session: ss }) };
         room.settle();
         room
     }
@@ -127,6 +167,9 @@ impl Room {
             self.clock.fetch_add(250, Ordering::Relaxed);
             self.bob.live.pump(&mut self.bob.session);
             self.bob.live.send_selection(&self.bob.session);
+            if let Some(s) = self.saver.as_mut() {
+                s.live.pump(&mut s.session);
+            }
             self.h.run_steps(1);
         }
     }
@@ -1634,7 +1677,7 @@ fn a_renewed_ticket_switches_links_with_no_drop_and_no_lost_typing() {
     let mut live = DeckLive::start(hub, ROOM, &base, Access::Edit, "bob", &mut session).unwrap();
     let c = clock.clone();
     live.set_clock(Box::new(move || c.load(Ordering::Relaxed) as f64));
-    let mut room = Room { relay: relay.clone(), ann_hub: first.clone(), h, bob: Bob { live, session }, clock };
+    let mut room = Room { relay: relay.clone(), ann_hub: first.clone(), h, bob: Bob { live, session }, clock, saver: None };
     room.settle();
 
     let alpha = find(&room.ann_doc(), "alpha");
@@ -1736,4 +1779,54 @@ fn ui_inspect_reports_the_live_session() {
     assert_eq!(v["readOnly"], true, "{v}");
     let plain = SlideApp::new(Session::with_new(), Services::default());
     assert!(super::control::inspect(&plain, &egui::Context::default())["live"].is_null(), "no live session, no live state");
+}
+
+#[test]
+fn a_step_command_is_offered_and_reaches_the_other_editor() {
+    let mut room = Room::stepping(&deck(false));
+    assert!(room.ann().live_refusal("design.slideSize").is_none(), "Slide Size is not greyed while the room takes steps");
+    assert!(room.ann().live_refusal("insert.picture").is_none(), "nor is Picture");
+    let size = room.bob.doc().slide_size;
+    room.h.state_mut().run("design.slideSize", json!({"preset": "standard"})).unwrap();
+    for _ in 0..4 {
+        room.settle();
+    }
+    assert!(room.bob.doc().slide_size != size, "Bob has the new size");
+    assert!(room.ann_doc().slide_size == room.bob.doc().slide_size, "both show it");
+}
+
+#[test]
+fn another_editors_step_shows_a_status_and_keeps_commands_for_after() {
+    let mut room = Room::stepping(&deck(false));
+    let alpha = find(&room.ann_doc(), "alpha");
+    room.h.state_mut().run("slide.go", json!({"index": 1})).unwrap();
+    room.settle();
+    // Bob asks for a step; Ann's window hears the grant before Bob's next pump drains it.
+    room.bob.live.run(&mut room.bob.session, "file.properties", &json!({"title": "Shared"})).unwrap();
+    let mut seen = None;
+    for _ in 0..6 {
+        room.h.run_steps(1);
+        if let Some(line) = room.ann().live.as_ref().and_then(|l| l.step_line()) {
+            seen = Some(line);
+            break;
+        }
+    }
+    let line = seen.expect("Ann's window says Bob's step runs");
+    assert!(line.contains("Bob") && line.contains("the presentation"), "{line}");
+    assert!(room.h.query_by_role(Role::Status).is_some(), "the line is a status for screen readers");
+    // A command Ann runs meanwhile is kept, then made once the step is over.
+    let got = room.h.state_mut().run("shape.fill", json!({"ids": [alpha.0], "color": "#00B050"})).unwrap();
+    assert!(got.get("kept").is_some(), "kept while paused: {got}");
+    for _ in 0..6 {
+        room.settle();
+    }
+    let notices: Vec<String> = room.ann().live.as_ref().map(|l| l.inspect()["notice"].to_string()).into_iter().collect();
+    assert!(room.ann().live.as_ref().is_some_and(|l| l.kept() == 0 && l.step_line().is_none()), "the pause is over: {notices:?}");
+    assert!(room.bob.doc().props.title == "Shared", "Bob's step landed");
+    let fill = |p: &Presentation| p.slides.iter().find_map(|s| s.shape(alpha)).map(|s| s.fill.clone());
+    let file = deckcraft_engine::cmd::file::open_presentation(NAME, &deck(false)).unwrap();
+    assert!(
+        fill(&room.bob.doc()) == fill(&room.ann_doc()) && fill(&room.ann_doc()) != fill(&file),
+        "Ann's kept fill was made and shared: {notices:?}"
+    );
 }
