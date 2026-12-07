@@ -29,6 +29,8 @@ pub enum Class {
     Local,
     History,
     Step,
+    /// Not taken while editing live, with its own reason ([`OFF`], [`off_text`]).
+    Off,
 }
 
 /// The table `id` is in; an unknown id is [`Class::Step`].
@@ -40,6 +42,8 @@ pub fn class(id: &str) -> Class {
         Class::Local
     } else if HISTORY.binary_search(&id).is_ok() {
         Class::History
+    } else if OFF.binary_search(&id).is_ok() {
+        Class::Off
     } else {
         Class::Step
     }
@@ -53,8 +57,25 @@ pub fn tables_holding(id: &str) -> usize {
 
 /// Every table, for the classification test.
 #[must_use]
-pub fn tables() -> [&'static [&'static str]; 4] {
-    [FREE, LOCAL, HISTORY, STEP]
+pub fn tables() -> [&'static [&'static str]; 5] {
+    [FREE, LOCAL, HISTORY, STEP, OFF]
+}
+
+/// Why Revert is not taken while editing live: the file is the room's, and going back to it
+/// would throw away every editor's changes (review M5).
+pub const REVERT_LIVE_TEXT: &str =
+    "Revert isn't available while editing live: the file is the room's. Leave the live session to go back to the saved file.";
+/// Why accepting a compared change is not taken while editing live: it would bring in slide and
+/// shape ids from another file that can meet the room's own (review M4).
+pub const ACCEPT_LIVE_TEXT: &str = "Accepting compared changes isn't available while editing live. Leave the live session to accept them.";
+
+/// Commands that are not taken while editing live, each with its own reason. Sorted.
+pub const OFF: &[&str] = &["file.revert", "review.accept"];
+
+/// The reason an [`OFF`] command gives.
+#[must_use]
+pub fn off_text(id: &str) -> &'static str {
+    if id == "file.revert" { REVERT_LIVE_TEXT } else { ACCEPT_LIVE_TEXT }
 }
 
 /// Whether `id` adds media: refused with [`MEDIA_TEXT`] while the room takes no steps.
@@ -82,7 +103,6 @@ pub fn kind_of(id: &str) -> &'static str {
 /// ask for the long one.
 pub const SLOW: &[&str] = &[
     "design.applyIdea",
-    "file.revert",
     "font.replace",
     "insert.audio",
     "insert.photoAlbum",
@@ -367,7 +387,6 @@ pub const STEP: &[&str] = &[
     "design.variant",
     "draw.inkToShape",
     "file.properties",
-    "file.revert",
     "font.replace",
     "guide.add",
     "guide.delete",
@@ -395,7 +414,6 @@ pub const STEP: &[&str] = &[
     "picture.change",
     "picture.compress",
     "picture.removeBackground",
-    "review.accept",
     "review.compare",
     "review.endCompare",
     "review.reject",

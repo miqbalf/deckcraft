@@ -38,6 +38,14 @@ pub(super) const ID: &[(&str, &str)] = &[
     ("Editing live", "Menyunting langsung"),
     ("Viewing", "Melihat"),
     ("Someone else changed this since; not undone", "Orang lain telah mengubah ini; tidak dibatalkan"),
+    (
+        "Revert isn't available while editing live: the file is the room's. Leave the live session to go back to the saved file.",
+        "Kembalikan tidak tersedia saat menyunting langsung: berkas ini milik sesi bersama. Tinggalkan sesi langsung untuk kembali ke berkas yang tersimpan.",
+    ),
+    (
+        "Accepting compared changes isn't available while editing live. Leave the live session to accept them.",
+        "Menerima perubahan hasil perbandingan tidak tersedia saat menyunting langsung. Tinggalkan sesi langsung untuk menerimanya.",
+    ),
     ("Your command will run once {name}'s change is done.", "Perintah Anda dijalankan setelah perubahan dari {name} selesai."),
 ];
 
