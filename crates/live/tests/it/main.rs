@@ -11,6 +11,7 @@ mod reconnect;
 #[cfg(feature = "native-hub")]
 mod relay;
 mod retry_m1;
+mod steps;
 mod support;
 mod text;
 mod tomb;

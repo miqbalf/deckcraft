@@ -6,7 +6,7 @@ use std::sync::Arc;
 use craft_live::Access;
 use craft_live::testing::{MemRelay, ROOM};
 use deckcraft_engine::Session;
-use deckcraft_live::gate::{MEDIA, NOT_YET, tables, tables_holding};
+use deckcraft_live::gate::{STEP, tables, tables_holding};
 use deckcraft_live::{BaseFile, CLOSED_TEXT, COPY_UNSHARED_TEXT, DeckLive, LiveFail, NOT_YET_TEXT};
 use serde_json::json;
 
@@ -30,7 +30,8 @@ fn every_blocked_command_is_refused_and_the_deck_is_unchanged() {
     let mut r = Room::new(basic(), 2, 21);
     let before = r.peers[0].doc();
     let seq = r.relay.seq();
-    for id in NOT_YET.iter().chain(MEDIA) {
+    // A room whose relay takes no steps: every step command reads as before steps existed.
+    for id in STEP {
         assert!(r.peers[0].run(id, json!({})).is_err(), "{id} is refused");
         assert!(Arc::ptr_eq(&r.peers[0].doc(), &before), "{id} left the deck alone");
     }

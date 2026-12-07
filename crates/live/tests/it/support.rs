@@ -109,15 +109,32 @@ impl Room {
     }
 
     pub fn with_access(bytes: Vec<u8>, access: &[Access], seed: u64) -> Room {
-        let relay = MemRelay::new();
+        Room::on(MemRelay::new(), bytes, access, &[], false, seed)
+    }
+
+    /// `n` editors of a build that takes steps (caps `steps`) and a step-capable saver (caps
+    /// `step`, the last peer), on a relay that keeps the step rules: steps are available.
+    pub fn with_steps(bytes: Vec<u8>, n: usize, seed: u64) -> Room {
+        Room::on(MemRelay::with_steps(), bytes, &vec![Access::Edit; n], &["steps"], true, seed)
+    }
+
+    /// The editors on `relay`, each naming `caps`, and a saver when `saver`.
+    pub fn on(relay: MemRelay, bytes: Vec<u8>, access: &[Access], caps: &[&str], saver: bool, seed: u64) -> Room {
         let clock = Arc::new(AtomicU64::new(0));
+        let c = clock.clone();
+        relay.set_clock(move || c.load(Ordering::Relaxed) as f64);
         let mut peers = Vec::new();
-        for (i, a) in access.iter().enumerate() {
-            let uid = format!("user{i}");
-            let hub = relay.connect(&uid, &format!("User {i}"), *a == Access::Edit);
+        let mut who: Vec<(String, String, Access, Vec<&str>)> =
+            access.iter().enumerate().map(|(i, a)| (format!("user{i}"), format!("User {i}"), *a, caps.to_vec())).collect();
+        if saver {
+            who.push((craft_live::SERVICE_UID.to_owned(), "Saver".to_owned(), Access::Edit, vec!["step"]));
+        }
+        for (uid, display, a, caps) in &who {
+            let (uid, a) = (uid.as_str(), a);
+            let hub = relay.connect_with_caps(uid, display, *a == Access::Edit, caps);
             let mut session = Session::new();
             let base = BaseFile { bytes: &bytes, name: NAME, expected_sha256: None };
-            let mut live = DeckLive::start(hub, ROOM, &base, *a, &uid, &mut session).expect("start");
+            let mut live = DeckLive::start(hub, ROOM, &base, *a, uid, &mut session).expect("start");
             let c = clock.clone();
             live.set_clock(Box::new(move || c.load(Ordering::Relaxed) as f64));
             peers.push(P { live, session, notices: Vec::new() });
@@ -132,9 +149,14 @@ impl Room {
 
     /// One more editor joins the room on `bytes`; its index.
     pub fn join(&mut self, bytes: &[u8]) -> usize {
+        self.join_with(bytes, &[])
+    }
+
+    /// [`Room::join`] naming `caps` (`["steps"]` for a build that takes steps).
+    pub fn join_with(&mut self, bytes: &[u8], caps: &[&str]) -> usize {
         let i = self.peers.len();
         let uid = format!("user{i}");
-        let hub = self.relay.connect(&uid, &format!("User {i}"), true);
+        let hub = self.relay.connect_with_caps(&uid, &format!("User {i}"), true, caps);
         let mut session = Session::new();
         let base = BaseFile { bytes, name: NAME, expected_sha256: None };
         let mut live = DeckLive::start(hub, ROOM, &base, Access::Edit, &uid, &mut session).expect("start");
