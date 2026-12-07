@@ -368,6 +368,11 @@ pub struct DeckDoc {
     /// The `extras` values that read as JSON, by key; a key holding junk is left out (logged),
     /// so the file's value stands for it.
     extras: BTreeMap<String, Value>,
+    /// Counts every change of `extras`, so the overlaid base is rebuilt only when one changed.
+    extras_rev: u64,
+    /// The base with the presentation-level `extras` over it, for (base address, `extras_rev`):
+    /// decoded once, not on every remote edit (review I5).
+    pub(crate) based: Mutex<Option<(usize, u64, Arc<Presentation>)>>,
 }
 
 impl DeckDoc {
@@ -412,6 +417,8 @@ impl DeckDoc {
             slide_junk: BTreeMap::new(),
             shape_junk: BTreeMap::new(),
             extras: BTreeMap::new(),
+            extras_rev: 0,
+            based: Mutex::new(None),
         };
         d.index_all();
         d
@@ -437,6 +444,7 @@ impl DeckDoc {
 
     /// Read one `extras` key again: JSON text that parses, or left out (the file's value stands).
     fn reindex_extra(&mut self, key: &str) {
+        self.extras_rev += 1;
         let txn = self.y.doc().transact();
         let v = match self.roots.extras.get(&txn, key) {
             None => None,
@@ -461,6 +469,33 @@ impl DeckDoc {
                 self.extras.remove(key);
             }
         }
+    }
+
+    /// The value at a latest-wins key now, as [`DeckTxn::read`] reads it inside a write.
+    #[must_use]
+    pub fn read_key(&self, key: &KeyRef) -> Option<Value> {
+        let txn = self.y.doc().transact();
+        let (root, id, k) = match key {
+            KeyRef::Slide(id, k) => (&self.roots.slides, id.0, k),
+            KeyRef::Shape(id, k) => (&self.roots.shapes, id.0, k),
+            KeyRef::Extra(k) => {
+                return match self.roots.extras.get(&txn, k)? {
+                    Out::Any(Any::String(s)) => Some(Value::String(s.to_string())),
+                    Out::Any(a) => Some(wire_json(&a)),
+                    _ => None,
+                };
+            }
+        };
+        match Roots::entry(root, &txn, id)?.get(&txn, k)? {
+            Out::Any(a) => Some(wire_json(&a)),
+            _ => None,
+        }
+    }
+
+    /// A counter of `extras` changes.
+    #[must_use]
+    pub fn extras_rev(&self) -> u64 {
+        self.extras_rev
     }
 
     /// The `extras` values that read, by key ([`crate::extras`]); `null` is a removed entry.

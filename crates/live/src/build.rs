@@ -59,8 +59,8 @@ impl<'a> Base<'a> {
 pub fn deck_from_doc(base: &Presentation, doc: &DeckDoc) -> Presentation {
     // The file with every step's presentation-level values over it: the truth for each key
     // until a step wrote it ([`crate::extras`]).
-    let based = crate::extras::overlay(base, doc.extras());
-    let base = based.as_ref();
+    let based = crate::extras::based(base, doc);
+    let base: &Presentation = &based;
     let mut out = base.clone();
     let r = Rebuild::new(base, doc);
     let order = r.order();

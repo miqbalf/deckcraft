@@ -103,6 +103,10 @@ pub(crate) struct Mapping {
     /// The batch is a step's ([`crate::step`]): the step's check replaces the safety net, and
     /// `extras` values may be written.
     pub stepping: bool,
+    /// The step's kind, recorded with its undo group.
+    pub step_kind: Option<&'static str>,
+    /// Media bytes this window put in the room's blob store ([`crate::blob`]): a step names them.
+    pub stored: std::collections::HashSet<String>,
 }
 
 impl Mapping {
@@ -392,6 +396,13 @@ impl DeckApp<'_> {
             m.notices.push(Notice { text: crate::step::STEP_FAILED_TEXT.to_owned(), restore: None });
             return Ok(());
         }
+        if g.is_step() && crate::undo::step_conflict(replica, &m.base, &g) {
+            // Design row 15: a step is undone whole or not at all.
+            let what = crate::step::what_of(g.kind.unwrap_or("document"));
+            m.undo.untake(redo, g);
+            m.notices.push(Notice { text: crate::step::undo_conflict_text(what), restore: None });
+            return Ok(());
+        }
         // Kept to put back when nothing could be written (L6 review M2).
         let kept = g.clone();
         let ran = match crate::undo::run(replica, g, redo, &m.uid) {
@@ -478,12 +489,16 @@ impl DeckApp<'_> {
             }
         }
         let mut plans: Vec<_> = ours.iter().map(|c| plan(replica, c, m.space, &m.uid)).collect();
-        if m.stepping
-            && let Err(why) = step_values(replica, &m.base, m.space, &ours, &mut plans)
-        {
-            log::warn!("deckcraft-live: a step's change could not be shared: {why}");
-            m.refused = Some(why.clone());
-            return Err(LocalError::Refused(why));
+        if m.stepping {
+            if let Err(why) = step_values(replica, &m.base, m.space, &ours, &mut plans, &m.stored) {
+                log::warn!("deckcraft-live: a step's change could not be shared: {why}");
+                m.refused = Some(why.clone());
+                return Err(LocalError::Refused(why));
+            }
+            // A media item the command dropped stays in the room: this window takes the room's deck.
+            if ours.iter().any(|c| crate::extras::drops_media(&c.before, &c.after)) {
+                m.resync_after = true;
+            }
         }
         // A drop on a shape a peer deleted is refused with the deleter's name (Ruling D6); typed
         // text still lands in the tombstone (spec "delete beats edit").
@@ -524,7 +539,7 @@ impl DeckApp<'_> {
             }
             let before = updates.len();
             // One command, one undo step, however many updates carry it (L4 review M3).
-            let mut g = Group { slides: p.slides.clone(), ..Group::default() };
+            let mut g = Group { slides: p.slides.clone(), kind: if m.stepping { m.step_kind } else { None }, ..Group::default() };
             for part in parts {
                 let (texts, keys): (Vec<_>, Vec<_>) = part.into_iter().partition(|w| matches!(w, crate::split::PlannedWrite::Text { .. }));
                 // Key writes untracked, the text in one tracked transaction (Ruling D4).
@@ -618,10 +633,11 @@ fn step_values(
     space: u32,
     ours: &[&deckcraft_engine::Edited],
     plans: &mut [crate::local::Planned],
+    stored: &std::collections::HashSet<String>,
 ) -> Result<(), String> {
     let mut all = Vec::new();
     for (c, p) in ours.iter().zip(plans.iter_mut()) {
-        let values = crate::extras::diff(&c.before, &c.after).map_err(|e| e.to_string())?;
+        let values = crate::extras::diff_with(&c.before, &c.after, &|sha| stored.contains(sha)).map_err(|e| e.to_string())?;
         let keys: Vec<String> = values.iter().map(|(k, _)| k.clone()).collect();
         p.slides.extend(crate::extras::slides_named(&keys));
         p.writes.extend(crate::extras::planned(&values));

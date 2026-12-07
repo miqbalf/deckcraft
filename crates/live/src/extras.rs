@@ -109,9 +109,19 @@ struct Sizes {
 #[derive(Serialize, Deserialize)]
 struct MediaValue {
     item: MediaItem,
-    /// The bytes, base64; absent for a linked item.
+    /// The bytes, base64; absent for a linked item and for bytes in the blob store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     data: Option<String>,
+    /// The bytes in the room's blob store ([`crate::blob`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blob: Option<BlobName>,
+}
+
+/// Bytes in the room's blob store: their SHA-256 and length.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlobName {
+    pub sha256: String,
+    pub len: u64,
 }
 
 /// `slide/<id>/keep`.
@@ -164,14 +174,41 @@ fn read<T: DeserializeOwned>(key: &str, v: &Value) -> Option<T> {
     }
 }
 
-fn media_value(m: &MediaItem) -> Result<Value, ExtrasError> {
+/// `m` as its value: the bytes inline, or (over [`crate::blob::INLINE_MAX`], when they are in the
+/// room's store, `stored`) by name.
+fn media_value(m: &MediaItem, stored: &dyn Fn(&str) -> bool) -> Result<Value, ExtrasError> {
+    if m.link.is_none() && m.data.len() > crate::blob::INLINE_MAX {
+        let sha256 = crate::blob::sha256_hex(&m.data);
+        if stored(&sha256) {
+            let blob = BlobName { sha256, len: m.data.len() as u64 };
+            return to_value("media", &MediaValue { item: m.clone(), data: None, blob: Some(blob) });
+        }
+    }
     let data = m.link.is_none().then(|| STANDARD.encode(m.data.as_slice()));
-    to_value("media", &MediaValue { item: m.clone(), data })
+    to_value("media", &MediaValue { item: m.clone(), data, blob: None })
+}
+
+/// The blob store names among `values` whose bytes this process does not have yet: a window
+/// fetches them, and the worker saves no file while any is missing.
+#[must_use]
+pub fn unresolved(values: &BTreeMap<String, Value>) -> Vec<String> {
+    values
+        .iter()
+        .filter(|(k, _)| k.starts_with(MEDIA) && k.as_str() != MEDIA_ORDER)
+        .filter_map(|(_, v)| v.get("blob").and_then(|b| b.get("sha256")).and_then(Value::as_str))
+        .filter(|sha| crate::blob::is_sha256(sha) && crate::blob::known(sha).is_none())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn media_of(key: &str, v: &Value) -> Option<MediaItem> {
     let mv: MediaValue = read(key, v)?;
     let mut item = mv.item;
+    if let Some(b) = mv.blob {
+        // Bytes not fetched yet read as empty, and come in with the next rebuild once they are.
+        item.data = crate::blob::known(&b.sha256).filter(|d| d.len() as u64 == b.len).unwrap_or_default();
+        return Some(item);
+    }
     if let Some(d) = mv.data {
         match STANDARD.decode(d.as_bytes()) {
             Ok(bytes) => item.data = Arc::new(bytes),
@@ -199,6 +236,15 @@ fn same_media(a: &MediaItem, b: &MediaItem) -> bool {
 /// # Errors
 /// [`ExtrasError`]: a part that does not serialise, or a change the values do not carry.
 pub fn diff(before: &Presentation, after: &Presentation) -> Result<Vec<Write>, ExtrasError> {
+    diff_with(before, after, &|_| false)
+}
+
+/// [`diff`], naming bytes over [`crate::blob::INLINE_MAX`] that are in the room's blob store
+/// (`stored`) instead of writing them inline.
+///
+/// # Errors
+/// [`ExtrasError`].
+pub fn diff_with(before: &Presentation, after: &Presentation, stored: &dyn Fn(&str) -> bool) -> Result<Vec<Write>, ExtrasError> {
     let mut out: BTreeMap<String, Value> = BTreeMap::new();
     let mut whole = |key: &str, changed: bool, v: Result<Value, ExtrasError>| -> Result<(), ExtrasError> {
         if changed {
@@ -260,14 +306,13 @@ pub fn diff(before: &Presentation, after: &Presentation) -> Result<Vec<Write>, E
     let now: BTreeSet<_> = after.media.iter().map(|m| m.id).collect();
     for m in &after.media {
         if !was.get(&m.id).is_some_and(|b| same_media(b, m)) {
-            out.insert(format!("{MEDIA}{}", id_key(m.id.0)), media_value(m)?);
+            out.insert(format!("{MEDIA}{}", id_key(m.id.0)), media_value(m, stored)?);
         }
     }
-    for m in &before.media {
-        if !now.contains(&m.id) {
-            out.insert(format!("{MEDIA}{}", id_key(m.id.0)), Value::Null);
-        }
-    }
+    // A media item is never removed in a live room (review C1): another editor's shape may use it
+    // by now (a slide duplicated during the step). One nothing uses costs only file size; the
+    // room keeps it, and the holder takes the room's deck after its step.
+    let _ = &now;
     let ids = |p: &Presentation| p.media.iter().map(|m| m.id.0).collect::<Vec<_>>();
     if ids(before) != ids(after) {
         out.insert(MEDIA_ORDER.to_owned(), to_value(MEDIA_ORDER, &ids(after))?);
@@ -306,6 +351,9 @@ fn canonical(values: BTreeMap<String, Value>) -> Vec<Write> {
 /// listed, so a new one does not compile until it is classed. `next_id` and the id block are
 /// allocation state.
 fn outside_differs(a: &Presentation, b: &Presentation) -> Vec<&'static str> {
+    // `a` may keep media items `b` dropped (a live room never removes one, review C1).
+    let kept: Vec<&MediaItem> = a.media.iter().filter(|m| b.media.iter().any(|x| x.id == m.id)).collect();
+    let media_same = kept.len() == b.media.len() && kept.iter().zip(&b.media).all(|(x, y)| same_media(x, y));
     let Presentation {
         slide_size,
         notes_size,
@@ -346,7 +394,8 @@ fn outside_differs(a: &Presentation, b: &Presentation) -> Vec<&'static str> {
     part(HEADER_FOOTER, *header_footer == b.header_footer);
     part(PROPS, *props == b.props);
     part(TEXT_STYLE, *default_text_style == b.default_text_style);
-    part(MEDIA, media.len() == b.media.len() && media.iter().zip(&b.media).all(|(x, y)| same_media(x, y)));
+    let _ = media;
+    part(MEDIA, media_same);
     part(FIRST_NUMBER, *first_slide_number == b.first_slide_number);
     part(FONTS, *embedded_fonts == b.embedded_fonts);
     part(TABLE_STYLES, *table_styles == b.table_styles);
@@ -385,6 +434,42 @@ fn check(before: &Presentation, after: &Presentation, writes: &[Write]) -> Resul
         }
     }
     Ok(())
+}
+
+/// The file with a replica's presentation-level `extras` over it: the file itself while no step
+/// wrote one, else an overlay decoded once per change of `extras` and kept in the replica.
+pub enum Based<'a> {
+    File(&'a Presentation),
+    Stepped(Arc<Presentation>),
+}
+
+impl std::ops::Deref for Based<'_> {
+    type Target = Presentation;
+    fn deref(&self) -> &Presentation {
+        match self {
+            Based::File(p) => p,
+            Based::Stepped(p) => p,
+        }
+    }
+}
+
+/// [`overlay`] of `doc`'s values on `base`, cached in `doc` (review I5).
+#[must_use]
+pub fn based<'a>(base: &'a Presentation, doc: &crate::doc::DeckDoc) -> Based<'a> {
+    if !has_deck_keys(doc.extras()) {
+        return Based::File(base);
+    }
+    // Bytes fetched since change what a media value reads as.
+    let key = (std::ptr::from_ref(base) as usize, doc.extras_rev() ^ (crate::blob::generation() << 32));
+    let mut cache = doc.based.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((addr, rev, p)) = cache.as_ref()
+        && (*addr, *rev) == key
+    {
+        return Based::Stepped(Arc::clone(p));
+    }
+    let p = Arc::new(overlay(base, doc.extras()).into_owned());
+    *cache = Some((key.0, key.1, Arc::clone(&p)));
+    Based::Stepped(p)
 }
 
 /// What differs between two decks as the room shows them (text runs merged, as a text body
@@ -436,6 +521,12 @@ fn normalized(s: &Slide) -> Slide {
     });
     s.animations.retain(|a| ids.contains(&a.shape));
     s
+}
+
+/// Whether `after` dropped a media item `before` had (the room keeps it: the holder resyncs).
+#[must_use]
+pub fn drops_media(before: &Presentation, after: &Presentation) -> bool {
+    before.media.iter().any(|m| !after.media.iter().any(|x| x.id == m.id))
 }
 
 /// Whether `values` hold any presentation-level key.

@@ -175,7 +175,7 @@ pub(crate) fn land(
 
 fn rebuild_into(ctx: &mut RemoteCtx, base: &Presentation, replica: &DeckDoc, t: &Targets) {
     let cur = ctx.presentation();
-    let based = crate::extras::overlay(base, replica.extras());
+    let based = crate::extras::based(base, replica);
     let r = Rebuild::new(&based, replica);
     let order = r.order();
     let mut affected: BTreeSet<SlideId> = t.slides.iter().chain(&t.whole).copied().collect();

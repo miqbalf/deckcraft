@@ -56,6 +56,8 @@ pub struct Group {
     /// The texts its tracked transactions wrote: a text undo that changes another one reached
     /// an older step of mine (L6 review I2).
     pub(crate) texts: Vec<TextTarget>,
+    /// A step's kind ([`crate::gate::kind_of`]), for the text of a refused Undo.
+    pub(crate) kind: Option<&'static str>,
 }
 
 impl Group {
@@ -95,6 +97,47 @@ impl Group {
             self.note(key, before, after);
         }
     }
+}
+
+/// Whether `key` names a media item: those are never taken back (C1). A media item is only ever
+/// added in a live room; another editor's shape may use it by now (a duplicated slide, a paste),
+/// and an unused one costs only file size.
+fn is_media(key: &KeyRef) -> bool {
+    matches!(key, KeyRef::Extra(k) if k.starts_with(crate::extras::MEDIA))
+}
+
+/// Why Undo (or Redo) of step group `g` must not run now (design row 15): someone else changed
+/// one of its keys since, or it would take away a layout or master that a slide uses now. A step
+/// is undone whole or not at all.
+pub(crate) fn step_conflict(replica: &DeckDoc, base: &deckcraft_model::Presentation, g: &Group) -> bool {
+    for w in g.writes.iter().filter(|w| !is_media(&w.key)) {
+        if replica.read_key(&w.key).unwrap_or(Value::Null) != w.after {
+            return true;
+        }
+    }
+    // Layouts a restored master would no longer hold, which a live slide is on now.
+    let used: BTreeSet<deckcraft_model::LayoutId> = replica.slide_entries().values().filter(|e| !e.del).map(|e| e.layout).collect();
+    let layouts = |m: Option<&deckcraft_model::Master>| -> BTreeSet<deckcraft_model::LayoutId> {
+        m.map(|m| m.layouts.iter().map(|l| l.id).collect()).unwrap_or_default()
+    };
+    for w in &g.writes {
+        let KeyRef::Extra(k) = &w.key else { continue };
+        let Some(id) = k.strip_prefix(crate::extras::MASTER).and_then(crate::schema::parse_key) else { continue };
+        let master = |v: &Value| -> Option<deckcraft_model::Master> {
+            let text = v.as_str()?;
+            serde_json::from_str::<Option<deckcraft_model::Master>>(text).ok().flatten()
+        };
+        let now = master(&w.after);
+        let back = match &w.before {
+            Some(v) => master(v),
+            None => base.masters.iter().find(|m| m.id.0 == id).map(|m| (**m).clone()),
+        };
+        let gone: BTreeSet<_> = layouts(now.as_ref()).difference(&layouts(back.as_ref())).copied().collect();
+        if gone.iter().any(|l| used.contains(l)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The latest-wins key a planned write sets, and whether it makes a new entry (whose undo is a
@@ -315,9 +358,9 @@ pub(crate) struct Ran {
 /// # Errors
 /// A write that failed before anything was written.
 pub(crate) fn run(replica: &mut DeckDoc, g: Group, redo: bool, uid: &str) -> Result<Ran, WriteError> {
-    let mut ran = Ran { inverse: Group { slides: g.slides.clone(), texts: g.texts.clone(), ..Group::default() }, ..Ran::default() };
+    let mut ran = Ran { inverse: Group { slides: g.slides.clone(), texts: g.texts.clone(), kind: g.kind, ..Group::default() }, ..Ran::default() };
     let mut steps: Vec<Step> = Vec::new();
-    for kw in g.writes.into_iter().rev() {
+    for kw in g.writes.into_iter().rev().filter(|w| !is_media(&w.key)) {
         match step_for(replica, kw, uid) {
             Some(s) => steps.push(s),
             None => ran.skipped += 1,
