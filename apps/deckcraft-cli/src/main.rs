@@ -104,7 +104,7 @@ fn main() -> ExitCode {
 /// `live-worker --listen ADDR --relay URL --nextcloud URL [--insecure-dev]`: serve live rooms
 /// until listening fails. The secrets come from the environment, never from the command line.
 fn live_worker_cmd(args: &[String]) -> Result<(), String> {
-    let (mut listen, mut relay, mut nextcloud, mut insecure_dev) = (None, None, None, false);
+    let (mut listen, mut relay, mut nextcloud, mut insecure_dev, mut steps) = (None, None, None, false, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("live-worker: {name} needs a value"));
@@ -113,6 +113,7 @@ fn live_worker_cmd(args: &[String]) -> Result<(), String> {
             "--relay" => relay = Some(value("--relay")?),
             "--nextcloud" => nextcloud = Some(value("--nextcloud")?),
             "--insecure-dev" => insecure_dev = true,
+            "--exclusive-steps" => steps = Some(value("--exclusive-steps")?),
             other => return Err(format!("live-worker: unknown argument `{other}`\n\n{}", help_page("live-worker"))),
         }
     }
@@ -122,6 +123,7 @@ fn live_worker_cmd(args: &[String]) -> Result<(), String> {
     let worker_secret = std::env::var("CRAFT_WORKER_SECRET").ok();
     let cfg = craft_live_worker::Config::new(&listen, &relay, &nextcloud, insecure_dev, relay_secret.as_deref(), worker_secret.as_deref())
         .and_then(|cfg| cfg.with_max_rooms(std::env::var("CRAFT_WORKER_MAX_ROOMS").ok().as_deref()))
+        .and_then(|cfg| live_worker::with_exclusive_steps_flag(cfg, steps.as_deref(), std::env::var("CRAFT_STEP_AUDIT_ROUTE").ok().as_deref()))
         .map_err(|e| format!("live-worker: {e}"))?;
     craft_live_worker::serve(cfg, live_worker::DeckService).map_err(|e| format!("live-worker: {e}"))
 }

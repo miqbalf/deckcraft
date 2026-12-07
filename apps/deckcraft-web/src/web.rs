@@ -70,6 +70,10 @@ pub fn start() {
                         bridge.connect(&mut services, cc.egui_ctx.clone());
                         bridge.listen_live(live_events.clone(), live.joining(), cc.egui_ctx.clone());
                     }
+                    // The live lines in the page's language (Bahasa Indonesia or English).
+                    if let Some(lang) = web_sys::window().and_then(|w| w.navigator().language()) {
+                        deckcraft_ui_egui::live::set_language(&lang);
+                    }
                     let mut app = SlideApp::new(Session::new(), services);
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {

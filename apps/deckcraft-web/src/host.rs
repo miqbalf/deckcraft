@@ -439,6 +439,9 @@ pub struct Live {
     reported: Option<Reported>,
     /// The newest save marker seen, and when this window saw it (page milliseconds).
     saved: Option<(String, f64)>,
+    /// Whether the page was hidden at the last frame: a hidden page tells the room it is on
+    /// standby, so no step waits for it (design 2.7).
+    hidden: Option<bool>,
 }
 
 struct Reported {
@@ -483,6 +486,13 @@ impl Live {
     /// (Ruling D18; not again after the page failed to save one), and tell the page how the
     /// session stands.
     pub fn after(&mut self, app: &mut SlideApp, bridge: &Bridge) {
+        let hidden = web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden());
+        if self.hidden != Some(hidden)
+            && let Some(lu) = app.live.as_mut()
+        {
+            self.hidden = Some(hidden);
+            lu.live_mut().set_standby(hidden);
+        }
         app.hand_over_copies();
         self.report(app, bridge);
     }
@@ -492,18 +502,30 @@ impl Live {
         let uid = crate::live_ticket::ticket_uid(message.ticket()).unwrap_or_else(|| "user".to_owned());
         let started = relay_on_page_host(&message.relay_url)
             .and_then(|()| {
-                craft_collab::web::WebHub::connect_as(&message.relay_url, message.ticket(), None, Some(&deckcraft_live::schema()))
-                    .map_err(|e| e.to_string())
+                craft_collab::web::WebHub::connect_with_caps(
+                    &message.relay_url,
+                    message.ticket(),
+                    None,
+                    Some(&deckcraft_live::schema()),
+                    &[craft_collab::CAP_STEPS],
+                )
+                .map_err(|e| e.to_string())
             })
             .map_err(|e| (e, None))
             .and_then(|hub| {
                 // A renewed ticket opens a second link that takes over once it has joined, so the
                 // old ticket's expiry never drops the link (LP2, DC1). It is opened as this one
-                // was, with DeckCraft's schema, resuming where this link stands; `Handover` sets
+                // was, with DeckCraft's schema and the `steps` capability, resuming where this link stands; `Handover` sets
                 // the kept id space on it.
                 let url = message.relay_url.clone();
                 let hub = deckcraft_ui_egui::live::renewing(hub, move |r: &craft_collab::Reopen<'_>| {
-                    craft_collab::web::WebHub::connect_as(&url, r.ticket, r.applied, Some(&deckcraft_live::schema()))
+                    craft_collab::web::WebHub::connect_with_caps(
+                        &url,
+                        r.ticket,
+                        r.applied,
+                        Some(&deckcraft_live::schema()),
+                        &[craft_collab::CAP_STEPS],
+                    )
                 });
                 let base = BaseFile { bytes, name: &message.file_name, expected_sha256: Some(hash) };
                 DeckLive::start(hub, &message.room, &base, access, &uid, &mut app.session).map_err(|e| (fail_text(&e), Some(e)))

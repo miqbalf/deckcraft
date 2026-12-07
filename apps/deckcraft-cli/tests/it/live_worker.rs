@@ -71,12 +71,20 @@ struct Rig {
 
 impl Rig {
     fn new(bytes: &[u8]) -> Rig {
-        let relay = MemRelay::new();
-        let hub = relay.connect("alice", "Alice", true);
+        Rig::on(MemRelay::new(), bytes, &[], &[])
+    }
+
+    /// The editor names `steps` and the worker `step` on a relay that keeps the step rules.
+    fn stepping(bytes: &[u8]) -> Rig {
+        Rig::on(MemRelay::with_steps(), bytes, &["steps"], &["step"])
+    }
+
+    fn on(relay: MemRelay, bytes: &[u8], editor: &[&str], worker: &[&str]) -> Rig {
+        let hub = relay.connect_with_caps("alice", "Alice", true, editor);
         let mut session = Session::new();
         let base = BaseFile { bytes, name: NAME, expected_sha256: None };
         let live = DeckLive::start(hub, ROOM, &base, Access::Edit, "alice", &mut session).expect("editor starts");
-        let worker_hub = relay.connect(SERVICE_UID, "Document service", true);
+        let worker_hub = relay.connect_with_caps(SERVICE_UID, "Document service", true, worker);
         let doc = DeckService.open(worker_hub, ROOM, NAME, bytes).expect("the service opens the deck");
         let mut rig = Rig { relay, live, session, doc };
         rig.settle();
@@ -366,4 +374,41 @@ fn a_worker_that_fell_behind_for_good_reports_broken() {
     }
     assert!(matches!(rig.doc.live().status(), LiveStatus::Broken(_)), "the worker's link ended: {:?}", rig.doc.live().status());
     assert!(rig.doc.same(&good, &rig.doc.snapshot()), "the worker holds the last good deck");
+}
+
+/// Steps the editor took (a slide size, an animation, a picture) are in the file the worker saves.
+#[test]
+fn the_saved_file_keeps_exclusive_steps() {
+    let bytes = deck_bytes(basic);
+    let mut rig = Rig::stepping(&bytes);
+    assert!(rig.live.steps_available(), "the room takes steps with this worker");
+    let alpha = rig.id("alpha");
+    let size = rig.deck().slide_size;
+    for (id, params) in [
+        ("design.slideSize", json!({"preset": "standard"})),
+        ("animation.add", json!({"effect": "fade", "ids": [alpha.0]})),
+        ("insert.picture", json!({"data": deckcraft_engine::cmd::base64_encode(PNG), "name": "red.png"})),
+    ] {
+        rig.live.run(&mut rig.session, id, &params).unwrap_or_else(|e| panic!("{id}: {e}"));
+        for _ in 0..8 {
+            rig.settle();
+        }
+    }
+    let file = reopened(&rig.saved());
+    assert!(file.slide_size != size, "the size step is saved");
+    assert!(!file.slides[0].animations.is_empty(), "the animation step is saved");
+    assert!(file.media.iter().any(|m| *m.data == PNG), "the picture's bytes are saved");
+}
+
+#[test]
+fn the_worker_names_the_editors_schema_and_takes_the_steps_switch() {
+    assert!(DeckService.schema() == deckcraft_live::schema(), "the editors' schema");
+    assert!(DeckService.saves_steps());
+    let cfg = || {
+        let (relay, worker) = ("a7Qz9Lm2Xc4Vb8Nn1Ks6Dd3Ff5Gg0Hh7Jj", "p2Wq8Er4Ty6Ui1Op3As5Df7Gh9Jk0Lz2Xc");
+        craft_live_worker::Config::new("127.0.0.1:9557", "http://relay.test", "http://cloud.test", true, Some(relay), Some(worker))
+            .unwrap_or_else(|e| panic!("config: {e}"))
+    };
+    assert!(service::with_exclusive_steps_flag(cfg(), Some("off"), None).is_ok());
+    assert!(service::with_exclusive_steps_flag(cfg(), Some("of"), None).is_err(), "a typo is refused, never read as on");
 }

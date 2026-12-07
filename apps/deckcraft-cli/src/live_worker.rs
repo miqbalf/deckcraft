@@ -41,6 +41,20 @@ impl DocumentService for DeckService {
         is_pptx(file_name)
     }
 
+    /// The replica schema DeckCraft's editors name ([`deckcraft_live::schema`]), so the relay never
+    /// lets a worker of another build save a room.
+    fn schema(&self) -> &str {
+        static SCHEMA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        SCHEMA.get_or_init(deckcraft_live::schema)
+    }
+
+    /// The worker saves exclusive steps: its file is the room's state over the pinned base with
+    /// every step's `extras` values ([`deckcraft_live::deck_from_state`]). Whether it announces the
+    /// `step` capability is the kill switch's (`--exclusive-steps`, `CRAFT_EXCLUSIVE_STEPS`).
+    fn saves_steps(&self) -> bool {
+        true
+    }
+
     fn refusal(&self, file_name: &str) -> String {
         format!("only .pptx presentations are edited live, not {file_name}")
     }
@@ -120,4 +134,23 @@ impl<H: Hub> LiveDocument<H> for DeckWorkerDoc<H> {
 fn is_pptx(name: &str) -> bool {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     base.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("pptx"))
+}
+
+/// The `--exclusive-steps on|off` flag over `cfg`, whose step settings came from the environment
+/// (`CRAFT_EXCLUSIVE_STEPS`). The flag wins when given; without it `cfg` is unchanged. `audit` is
+/// `CRAFT_STEP_AUDIT_ROUTE`. A value that is neither `on` nor `off` is refused, so a typo in a
+/// kill switch is never read as on.
+///
+/// # Errors
+/// A value other than `on` or `off`.
+pub fn with_exclusive_steps_flag(
+    cfg: craft_live_worker::Config,
+    flag: Option<&str>,
+    audit: Option<&str>,
+) -> Result<craft_live_worker::Config, String> {
+    match flag.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        None => Ok(cfg),
+        Some(v @ ("on" | "off")) => cfg.with_steps(Some(v), audit),
+        Some(other) => Err(format!("--exclusive-steps must be on or off, got `{other}`")),
+    }
 }
