@@ -3,7 +3,6 @@ arrange.regroup
 design.applyIdea
 design.browseTheme
 draw.inkToShape
-file.revert
 font.replace
 handout.placeholders
 insert.audio
@@ -17,7 +16,6 @@ notes.placeholders
 picture.change
 picture.compress
 picture.removeBackground
-review.accept
 review.compare
 review.endCompare
 review.reject

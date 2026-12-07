@@ -382,3 +382,58 @@ fn large_media_go_through_the_blob_store_and_every_peer_fetches_them() {
     assert!(r.peers[1].doc().media.iter().any(|m| *m.data == png), "the other editor has the bytes");
     assert!(saved(&r).media.iter().any(|m| *m.data == png), "the saver's file has them");
 }
+
+#[test]
+fn a_closed_room_releases_its_media_bytes() {
+    // Review N1: bytes are held by the rooms that read them, and go with the last one.
+    let mut r = Room::with_steps(basic(), 2, 29);
+    let store = deckcraft_live::blob::MemBlobs::new();
+    for p in &mut r.peers {
+        p.live.set_blob_client(Box::new(store.client()));
+    }
+    let png = big_png(300, 301);
+    let sha = deckcraft_live::blob::sha256_hex(&png);
+    r.peers[0].run("insert.picture", json!({"data": deckcraft_engine::cmd::base64_encode(&png), "name": "held.png"})).expect("picture");
+    settle(&mut r);
+    assert!(deckcraft_live::blob::known(&sha).is_some(), "held while the room is open");
+    drop(r);
+    assert!(deckcraft_live::blob::known(&sha).is_none(), "freed when the room closed");
+}
+
+#[test]
+fn revert_and_accepting_compared_changes_say_why_they_are_not_taken_live() {
+    let mut r = Room::with_steps(basic(), 2, 30);
+    let before = r.peers[0].doc();
+    for (id, why) in [("file.revert", deckcraft_live::gate::REVERT_LIVE_TEXT), ("review.accept", deckcraft_live::gate::ACCEPT_LIVE_TEXT)] {
+        assert!(r.peers[0].live.allows(id) == Err(why), "{id} is not offered, with its reason");
+        assert!(r.peers[0].run(id, json!({"all": true})) == Err(why.to_owned()), "{id} is refused");
+    }
+    assert!(std::sync::Arc::ptr_eq(&before, &r.peers[0].doc()), "the deck is untouched");
+}
+
+#[test]
+fn a_step_given_during_a_drag_that_holds_a_remote_change_runs_after_the_drop() {
+    // Review M6: the held change no longer makes the step fail with the generic text.
+    use crate::support::ev;
+    use deckcraft_engine::PointerKind;
+    let mut r = Room::with_steps(basic(), 2, 31);
+    let beta = find(&r.peers[0].doc(), "beta");
+    r.peers[0].session.pointer(ev(PointerKind::Down, 160.0, 100.0)).expect("down");
+    r.peers[0].session.pointer(ev(PointerKind::Drag, 200.0, 120.0)).expect("drag");
+    r.peers[1].run("shape.fill", json!({"ids": [beta.0], "color": "#00A000"})).expect("fill");
+    for _ in 0..4 {
+        r.pump_all();
+    }
+    assert!(r.peers[0].live.holding(), "the fill waits for the drop");
+    r.peers[0].notices.clear();
+    let got = r.peers[0].run("file.properties", json!({"title": "During a drag"}));
+    for _ in 0..4 {
+        r.pump_all();
+    }
+    r.peers[0].session.pointer(ev(PointerKind::Up, 220.0, 130.0)).expect("up");
+    settle(&mut r);
+    converged(&r);
+    assert!(got.is_ok(), "{got:?}");
+    assert!(!r.peers[0].notices.iter().any(|n| n.text == deckcraft_live::step::STEP_FAILED_TEXT), "{:?}", r.peers[0].notices);
+    assert!(r.peers[1].doc().props.title == "During a drag", "the step ran after the drop");
+}
