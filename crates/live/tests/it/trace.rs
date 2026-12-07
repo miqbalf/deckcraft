@@ -356,6 +356,7 @@ fn join_from_checkpoint(room: &mut Room, down: &[bool], drags: &[Option<Drag>]) 
             text_cap: None,
             heartbeat: false,
             history_lost: false,
+            step: None,
         },
     );
     room.relay.inject(
