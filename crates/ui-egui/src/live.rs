@@ -156,6 +156,23 @@ pub fn language_from_env() {
     }
 }
 
+/// [`tr`] for a line that may have `{what}` filled in already (a refused Undo's notice).
+#[must_use]
+pub fn tr_line(line: &str) -> String {
+    if !INDONESIAN.load(Ordering::Relaxed) {
+        return line.to_owned();
+    }
+    use deckcraft_live::step::{WHAT_DESIGN, WHAT_DOCUMENT, WHAT_PICTURE, WHAT_REVIEW, WHAT_TABLE};
+    for (k, t) in id::ID.iter().filter(|(k, _)| k.contains("{what}")) {
+        for what in [WHAT_DESIGN, WHAT_TABLE, WHAT_PICTURE, WHAT_REVIEW, WHAT_DOCUMENT] {
+            if k.replace("{what}", what) == line {
+                return t.replace("{what}", tr(what));
+            }
+        }
+    }
+    tr(line).to_owned()
+}
+
 /// The translation lookup for an English key: Bahasa Indonesia when it is the language and the
 /// key has a row ([`id::ID`], mirrored in craft-i18n), else English.
 #[must_use]
@@ -255,7 +272,9 @@ pub struct LiveUi {
     /// The room's newest save marker and the local time (`HH:MM`) this window first saw it.
     saved: Option<(String, String)>,
     /// Commands kept while another editor's step runs, replayed in order once it is over.
-    kept: VecDeque<(String, Value)>,
+    kept: VecDeque<(String, Value, deckcraft_live::step::Target)>,
+    /// A line to announce once (a pause ended), for the status bar.
+    pub(crate) announce: Option<&'static str>,
     /// When the current pause began, and when this window's own step began (the live clock, ms).
     pause_since: Option<f64>,
     own_since: Option<f64>,
@@ -274,6 +293,7 @@ impl LiveUi {
             moved: HashMap::new(),
             saved: None,
             kept: VecDeque::new(),
+            announce: None,
             pause_since: None,
             own_since: None,
         }
@@ -383,7 +403,9 @@ impl LiveUi {
                 return Err(tr(deckcraft_live::step::STEP_FAILED_TEXT).to_owned());
             }
             let name = p.holder.clone();
-            self.kept.push_back((id.to_owned(), params.clone()));
+            // What it acts on is taken now, and restored when it runs (review I3).
+            let target = deckcraft_live::step::Target::capture(session, self.live.doc());
+            self.kept.push_back((id.to_owned(), params.clone(), target));
             return Ok(json!({"kept": true, "status": fill(KEPT_TEXT, &[("name", &name)])}));
         }
         let r = match self.gate(session, id) {
@@ -434,6 +456,11 @@ impl LiveUi {
     /// Why typing is not taken now, when it is not.
     #[must_use]
     pub fn typing_refused(&self) -> Option<&'static str> {
+        // While another editor's step runs, typing, editing keys and drags wait (review I4):
+        // taken now, they would land out of order with the commands kept meanwhile.
+        if self.live.step_pause().is_some() {
+            return Some(deckcraft_live::step::STEP_HOLD_TEXT);
+        }
         self.live.allows("text.insert").err().map(|why| self.why_not(why))
     }
 
@@ -496,7 +523,10 @@ impl LiveUi {
         let paused = self.live.step_pause().is_some();
         match (paused, self.pause_since) {
             (true, None) => self.pause_since = Some(now),
-            (false, Some(_)) => self.pause_since = None,
+            (false, Some(_)) => {
+                self.pause_since = None;
+                self.announce = Some(deckcraft_live::step::STEP_LANDED_TEXT);
+            }
             _ => {}
         }
         match (self.live.step_waiting().is_some(), self.own_since) {
@@ -507,7 +537,11 @@ impl LiveUi {
         // Drained after the step machine has its events: the window reads state, not events.
         let _ = self.live.take_step_events();
         if !paused {
-            while let Some((id, params)) = self.kept.pop_front() {
+            while let Some((id, params, target)) = self.kept.pop_front() {
+                if let Err(why) = target.restore(session, self.live.doc()) {
+                    self.push_notice(Notice { text: why.to_owned(), restore: None });
+                    continue;
+                }
                 if let Err(e) = self.run(session, &id, &params) {
                     self.push_notice(Notice { text: e, restore: None });
                 }
@@ -701,6 +735,9 @@ impl SlideApp {
         }
         if let Some((copy, full)) = lu.pump(&mut self.session) {
             self.keep_copy(copy, full);
+        }
+        if let Some(line) = self.live.as_mut().and_then(|l| l.announce.take()) {
+            self.set_status(tr(line).to_owned());
         }
         if self.live_saved_by_room {
             self.room_saved();
@@ -975,7 +1012,7 @@ pub(crate) fn status_strip(app: &mut SlideApp, ui: &mut Ui) {
                 }
                 if let Some(n) = &notice {
                     ui.add_space(16.0);
-                    let text = tr(&n.text).to_owned();
+                    let text = tr_line(&n.text);
                     let l = ui.add(egui::Label::new(egui::RichText::new(&text).size(12.0).color(t.accent)));
                     l.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
                     if let Some(target) = &n.restore

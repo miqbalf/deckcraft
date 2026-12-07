@@ -1814,6 +1814,8 @@ fn another_editors_step_shows_a_status_and_keeps_commands_for_after() {
     let line = seen.expect("Ann's window says Bob's step runs");
     assert!(line.contains("Bob") && line.contains("the presentation"), "{line}");
     assert!(room.h.query_by_role(Role::Status).is_some(), "the line is a status for screen readers");
+    // Typing, editing keys and drags wait while it runs, so nothing lands out of order (review I4).
+    assert!(room.ann().live_typing_refused() == Some(deckcraft_live::step::STEP_HOLD_TEXT), "typing waits");
     // A command Ann runs meanwhile is kept, then made once the step is over.
     let got = room.h.state_mut().run("shape.fill", json!({"ids": [alpha.0], "color": "#00B050"})).unwrap();
     assert!(got.get("kept").is_some(), "kept while paused: {got}");
