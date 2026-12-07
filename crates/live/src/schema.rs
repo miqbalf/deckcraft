@@ -13,6 +13,9 @@
 //!     (a group's without its children), "xfrm", "geom", "ph", "fill", "line", "effects", "style",
 //!     "name", "hidden", "locked", "textBox", "descr", "title", "decorative", "click", "hover",
 //!     "body" (the text body's BodyProps and list style), "text" (YText), "keep"
+//! "extras"  YMap   key -> JSON text: what a step changed outside slides' and shapes' keys
+//!     (theme, masters and layouts, slide size, media, a slide's animations and comments...),
+//!     last writer wins, written only under the room's step lock ([`crate::extras`])
 //! ```
 //!
 //! JSON values are the model's serde form. Entries are never removed: a deleted slide or shape is
@@ -26,6 +29,8 @@
 pub const META: &str = "meta";
 pub const SLIDES: &str = "slides";
 pub const SHAPES: &str = "shapes";
+/// The steps' root ([`crate::extras`]): the file is the truth for a key until the key exists.
+pub const EXTRAS: &str = "extras";
 
 pub const META_BASE: &str = "base";
 
@@ -85,14 +90,16 @@ pub const UPDATE_BUDGET: usize = 640 * 1024;
 /// `DECKCRAFT_LIVE_BUILD` both were given (the live build id is pinned by hand across releases).
 ///
 /// 1: M1 (L1-L8). 2: lane D0: the slide keys `notesBody` and `section`, a shape's `parent`
-/// written live (group, ungroup), sections and custom shows derived by the rebuild.
-pub const SCHEMA_REV: u32 = 2;
+/// written live (group, ungroup), sections and custom shows derived by the rebuild. 3: lane D1:
+/// the `extras` root of exclusive steps ([`crate::extras`], whose value shapes are
+/// [`crate::extras::EXTRAS_FORMAT`] 1).
+pub const SCHEMA_REV: u32 = 3;
 
 /// The literal start of this revision's schema string, `deckcraft/<SCHEMA_REV>_`. The release
 /// workflow greps the desktop binaries for it (`.github/workflows/udincraft-release.yml`), so it
 /// stays a literal in the binary: change it together with [`SCHEMA_REV`] and the workflow (unit
 /// tests check all three agree).
-pub const SCHEMA_PREFIX: &str = "deckcraft/2_";
+pub const SCHEMA_PREFIX: &str = "deckcraft/3_";
 
 /// The relay's schema string for this build: `deckcraft/<SCHEMA_REV>_<build>` (Ruling D1).
 /// `<build>` is the compile-time `DECKCRAFT_LIVE_BUILD` (ASCII letters and digits, at most 40),
