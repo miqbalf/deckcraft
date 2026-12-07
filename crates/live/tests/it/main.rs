@@ -13,6 +13,7 @@ mod relay;
 mod retry_m1;
 mod steps;
 mod support;
+mod sweep;
 mod text;
 mod tomb;
 mod trace;

@@ -102,10 +102,7 @@ pub fn slow(id: &str) -> bool {
 }
 
 /// Undo and Redo: the live layer's own (Ruling D4).
-pub const HISTORY: &[&str] = &[
-    "edit.redo",
-    "edit.undo",
-];
+pub const HISTORY: &[&str] = &["edit.redo", "edit.undo"];
 
 /// Shared as they go (spec "Shared in the first cut", lane D0). Sorted.
 pub const FREE: &[&str] = &[

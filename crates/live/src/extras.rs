@@ -232,12 +232,12 @@ pub fn diff(before: &Presentation, after: &Presentation) -> Result<Vec<Write>, E
     // Which section a slide is in travels as the slide's `section` key; the sections themselves
     // (names, count) and the custom shows only when a step changed more than the free writes do.
     let names = |p: &Presentation| p.sections.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
-    whole(SECTIONS, names(before) != names(after) || (before.sections != after.sections && !crate::sections::consistent(after)), to_value(SECTIONS, &after.sections))?;
     whole(
-        CUSTOM_SHOWS,
-        after.custom_shows != crate::sections::shows_less_gone(before, after),
-        to_value(CUSTOM_SHOWS, &after.custom_shows),
+        SECTIONS,
+        names(before) != names(after) || (before.sections != after.sections && !crate::sections::consistent(after)),
+        to_value(SECTIONS, &after.sections),
     )?;
+    whole(CUSTOM_SHOWS, after.custom_shows != crate::sections::shows_less_gone(before, after), to_value(CUSTOM_SHOWS, &after.custom_shows))?;
     // Masters, by id.
     let was: HashMap<_, _> = before.masters.iter().map(|m| (m.id, m)).collect();
     let now: BTreeSet<_> = after.masters.iter().map(|m| m.id).collect();
@@ -388,7 +388,7 @@ fn check(before: &Presentation, after: &Presentation, writes: &[Write]) -> Resul
 }
 
 /// What differs between two decks as the room shows them (text runs merged, as a text body
-/// reads back from the replica), named for the log; `None` when they are the same. `next_id`
+/// reads back from the replica; animations of shapes that are gone dropped), named for the log; `None` when they are the same. `next_id`
 /// and the id block are allocation state.
 #[must_use]
 pub fn deck_differs(a: &Presentation, b: &Presentation) -> Option<String> {
@@ -427,6 +427,14 @@ fn normalized(s: &Slide) -> Slide {
     let mut s = s.clone();
     s.notes.paragraphs.iter_mut().for_each(deckcraft_model::Paragraph::normalize);
     shapes(&mut s.shapes, 0);
+    // An animation whose shape is gone (a command that replaced the shape left it): every
+    // rebuild drops it through the delete routine, and the holder's slide is landed from the
+    // replica after its step.
+    let mut ids = BTreeSet::new();
+    deckcraft_model::walk(&s.shapes, &mut |sh, _| {
+        ids.insert(sh.id);
+    });
+    s.animations.retain(|a| ids.contains(&a.shape));
     s
 }
 
@@ -491,7 +499,9 @@ fn apply_deck(p: &mut Presentation, key: &str, v: &Value) {
     }
     match key {
         SIZE => {
-            if let Some(s) = read::<Sizes>(key, v).filter(|s| [s.slide.width, s.slide.height, s.notes.width, s.notes.height].iter().all(|f| f.is_finite() && *f > 0.0)) {
+            if let Some(s) = read::<Sizes>(key, v)
+                .filter(|s| [s.slide.width, s.slide.height, s.notes.width, s.notes.height].iter().all(|f| f.is_finite() && *f > 0.0))
+            {
                 p.slide_size = s.slide;
                 p.notes_size = s.notes;
             }
@@ -607,10 +617,11 @@ mod tests {
     use super::*;
 
     fn deck() -> Presentation {
-        let mut p = Presentation::default();
-        p.masters = vec![Arc::new(Master { id: MasterId(1), name: "Office".into(), ..Master::default() })];
-        p.slides = vec![Arc::new(Slide { id: SlideId(256), ..Slide::default() })];
-        p
+        Presentation {
+            masters: vec![Arc::new(Master { id: MasterId(1), name: "Office".into(), ..Master::default() })],
+            slides: vec![Arc::new(Slide { id: SlideId(256), ..Slide::default() })],
+            ..Presentation::default()
+        }
     }
 
     fn values(w: &[Write]) -> BTreeMap<String, Value> {
@@ -632,7 +643,13 @@ mod tests {
         m.name = "Studio".into();
         after.masters[0] = Arc::new(m);
         after.masters.push(Arc::new(Master { id: MasterId(9), name: "Second".into(), ..Master::default() }));
-        after.media.push(MediaItem { id: MediaId(5), name: "a.png".into(), content_type: "image/png".into(), data: Arc::new(vec![1, 2, 3, 250]), link: None });
+        after.media.push(MediaItem {
+            id: MediaId(5),
+            name: "a.png".into(),
+            content_type: "image/png".into(),
+            data: Arc::new(vec![1, 2, 3, 250]),
+            link: None,
+        });
         let w = diff(&before, &after).expect("diff");
         let keys: Vec<&str> = w.iter().map(|(k, _)| k.as_str()).collect();
         assert!(keys.ends_with(&[MASTER_ORDER, MEDIA_ORDER]), "order keys last: {keys:?}");

@@ -434,7 +434,8 @@ impl DeckApp<'_> {
         let slides = ran.inverse.slides.clone();
         // A step's values went back: a slide's own rebuild that slide, presentation-level ones the
         // whole deck.
-        let extras: Vec<String> = ran.inverse.writes.iter().filter_map(|w| if let KeyRef::Extra(k) = &w.key { Some(k.clone()) } else { None }).collect();
+        let extras: Vec<String> =
+            ran.inverse.writes.iter().filter_map(|w| if let KeyRef::Extra(k) = &w.key { Some(k.clone()) } else { None }).collect();
         if crate::extras::any_deck_level(&extras) {
             m.resync_after = true;
         }

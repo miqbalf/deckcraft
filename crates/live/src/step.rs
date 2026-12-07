@@ -8,8 +8,6 @@
 //! (`LiveEditing::step_*`). This module drives it for DeckCraft: the queue of step commands, the
 //! run on `Drained`, the failures worded for the person, and the texts the window shows.
 
-
-
 use craft_collab::Hub;
 use craft_live::step::{LockAnswer, StepFailure, StepSent, StepUndo};
 use deckcraft_engine::Session;
@@ -26,7 +24,7 @@ pub const STEP_TOO_LARGE_TEXT: &str = "That change is too large to make while ot
 pub const STEP_OFFLINE_TEXT: &str = "This change needs the connection to the other editors. Try again once you are reconnected.";
 /// Steps are off because an editor of an older build is in the room (design row 18).
 pub const OLD_PEER_TEXT: &str =
-    "This feature is paused because someone in the file uses an older version of the editor. It works again when they reload.";
+    "This feature is paused because someone in the file uses an older or different version of the editor. It works again when they reload.";
 /// The holder waits for another editor's step.
 pub const STEP_WAITING_TEXT: &str = "Waiting for {name}'s change…";
 /// The holder's own step takes longer than 400 ms.
@@ -284,6 +282,12 @@ impl<H: Hub> DeckLive<H> {
     #[must_use]
     pub fn step_waiting(&self) -> Option<(&str, Option<&str>)> {
         self.step.as_ref().map(|d| (d.id.as_str(), d.holder.as_deref()))
+    }
+
+    /// The session's clock now, in ms (the host's clock, else pumps).
+    #[must_use]
+    pub fn now_ms(&self) -> f64 {
+        self.clock_now()
     }
 
     /// How many step commands wait behind the one that runs.

@@ -414,7 +414,9 @@ mod lazy {
     }
 
     impl LazyHub {
-        /// Starts connecting to `url` with `token`, resuming at `applied`, naming `schema`.
+        /// Starts connecting to `url` with `token`, resuming at `applied`, naming `schema` and the
+        /// `steps` capability (this build takes exclusive steps; without it the relay counts the
+        /// desktop as an older editor and pauses every step in the room, design row 18).
         #[must_use]
         pub fn connect(runtime: &tokio::runtime::Handle, url: &str, token: &str, applied: Option<u64>, schema: &str) -> LazyHub {
             let want = Arc::new(Want { token: Mutex::new(token.to_owned()), closed: AtomicBool::new(false) });
@@ -424,7 +426,7 @@ mod lazy {
                 let mut wait = RETRY_FIRST;
                 while !task_want.closed.load(Ordering::SeqCst) {
                     let token = task_want.token.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                    match NativeHub::connect_as(&url, &token, applied, Some(&schema)).await {
+                    match NativeHub::connect_with_caps(&url, &token, applied, Some(&schema), &[craft_collab::CAP_STEPS]).await {
                         Ok(hub) => {
                             // Dropped at once (closing it) when the hub went meanwhile.
                             let _ = tx.send(hub);

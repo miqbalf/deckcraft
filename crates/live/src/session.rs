@@ -234,6 +234,10 @@ impl<H: Hub> DeckLive<H> {
         self.core.set_clock(Box::new(move || c.lock().unwrap_or_else(PoisonError::into_inner).as_mut().map_or(0.0, |f| f())));
     }
 
+    pub(crate) fn clock_now(&self) -> f64 {
+        self.clock.lock().unwrap_or_else(PoisonError::into_inner).as_mut().map_or(self.pumps, |f| f())
+    }
+
     pub(crate) fn now(&mut self) -> f64 {
         self.clock.lock().unwrap_or_else(PoisonError::into_inner).as_mut().map_or(self.pumps, |f| f())
     }
@@ -534,9 +538,7 @@ impl<H: Hub> DeckLive<H> {
         let step = self.is_step(id);
         match class(id) {
             Class::Local => Ok(()),
-            _ if step && self.core.editable() && !self.core.steps_available() => {
-                Err(crate::step::steps_off_text(self.core.steps_off_reason(), id))
-            }
+            _ if step && self.core.editable() && !self.core.steps_available() => Err(crate::step::steps_off_text(self.core.steps_off_reason(), id)),
             Class::Free | Class::History | Class::Step if self.core.editable() => Ok(()),
             _ if matches!(self.core.status(), LiveStatus::ReadOnly) => Err(READ_ONLY_TEXT),
             // Live or reconnecting, but too much waits to be sent (C9).
@@ -751,14 +753,8 @@ impl<H: Hub> DeckLive<H> {
 /// Whether `why` is the safety net's (or the frame's) refusal of a change the free writes cannot
 /// carry, which a step carries.
 fn net_refusal(why: &str) -> bool {
-    [
-        crate::gate::NOT_YET_TEXT,
-        crate::gate::MEDIA_TEXT,
-        crate::net::COPY_UNSHARED_TEXT,
-        crate::net::SECTIONS_TEXT,
-        crate::app::EDIT_TOO_LARGE_TEXT,
-    ]
-    .contains(&why)
+    [crate::gate::NOT_YET_TEXT, crate::gate::MEDIA_TEXT, crate::net::COPY_UNSHARED_TEXT, crate::net::SECTIONS_TEXT, crate::app::EDIT_TOO_LARGE_TEXT]
+        .contains(&why)
 }
 
 /// `ms` on the session's clock read as Unix time (a web host's page clock), when nothing better

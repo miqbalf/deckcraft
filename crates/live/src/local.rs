@@ -231,6 +231,11 @@ fn changed_shape(out: &mut Planned, doc: &DeckDoc, b: &Shape, a: &Shape) {
             out.writes.push(PlannedWrite::SetShape { id: a.id, key: (*k).to_owned(), value: v.clone() });
         }
     }
+    // Kept parts that went (a diagram turned into plain shapes, by a step): an empty `keep`, as
+    // `shape_values` leaves the key out when there is nothing to keep.
+    if vb.iter().any(|(k, _)| *k == crate::schema::KEEP) && !va.iter().any(|(k, _)| *k == crate::schema::KEEP) {
+        out.writes.push(PlannedWrite::SetShape { id: a.id, key: crate::schema::KEEP.to_owned(), value: serde_json::json!({}) });
+    }
     let empty = Vec::new();
     let pb = b.text.as_ref().map_or(&empty, |t| &t.paragraphs);
     let pa = a.text.as_ref().map_or(&empty, |t| &t.paragraphs);
