@@ -116,9 +116,18 @@ pub fn schema_for(rev: u32) -> String {
     if rev == SCHEMA_REV { schema() } else { format!("deckcraft/{rev}_{}", build()) }
 }
 
+/// The compile-time `DECKCRAFT_LIVE_BUILD`, kept in the binary as a literal. With the id only in
+/// [`build`], an optimised build may fold a short id into immediate values, and the release
+/// workflow, which greps the desktop binaries for the id, then refuses a correct build.
+#[used]
+static LIVE_BUILD: &str = match option_env!("DECKCRAFT_LIVE_BUILD") {
+    Some(id) => id,
+    None => "",
+};
+
 /// The `<build>` part of the schema string.
 fn build() -> String {
-    let build: String = option_env!("DECKCRAFT_LIVE_BUILD").unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).take(40).collect();
+    let build: String = std::hint::black_box(LIVE_BUILD).chars().filter(char::is_ascii_alphanumeric).take(40).collect();
     if build.is_empty() { env!("CARGO_PKG_VERSION").to_owned() } else { build }
 }
 
