@@ -158,3 +158,227 @@ fn an_older_editor_in_the_room_pauses_steps_with_its_reason() {
     assert!(got == Err(OLD_PEER_TEXT.to_owned()), "{got:?}");
     assert!(r.peers[old].live.editable(), "the older editor still edits");
 }
+
+/// Every picture shape's media item is in the deck.
+fn dangling(p: &Presentation) -> usize {
+    let mut n = 0;
+    for s in &p.slides {
+        deckcraft_model::walk(&s.shapes, &mut |sh, _| {
+            if let deckcraft_model::ShapeKind::Picture { fill } = &sh.kind
+                && !p.media.iter().any(|m| m.id == fill.media)
+            {
+                n += 1;
+            }
+        });
+    }
+    n
+}
+
+const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+#[test]
+fn undo_of_a_picture_keeps_the_bytes_a_peers_copy_uses() {
+    // Review C1: Ann inserts a picture, Bob duplicates the slide, Ann undoes her picture.
+    let mut r = Room::with_steps(basic(), 2, 21);
+    r.peers[0].run("insert.picture", json!({"data": GIF, "name": "dot.gif"})).expect("picture");
+    settle(&mut r);
+    r.peers[1].run("slide.duplicate", json!({"index": 0})).expect("duplicate");
+    settle(&mut r);
+    r.peers[0].run("edit.undo", json!({})).expect("undo");
+    settle(&mut r);
+    converged(&r);
+    for (i, p) in r.peers.iter().enumerate() {
+        assert!(dangling(&p.doc()) == 0, "peer {i}: no picture points at missing bytes");
+    }
+    assert!(dangling(&saved(&r)) == 0, "the saver's file keeps the bytes");
+    assert!(dangling(&r.peers[0].doc()) == 0 && r.peers[0].doc().slides.len() == 4, "Bob's copy stays");
+}
+
+#[test]
+fn undo_of_a_step_whose_key_someone_changed_since_is_refused_whole() {
+    // Review I1: Ann changes the theme, Bob renames a layout of the same master, Ann undoes.
+    let mut r = Room::with_steps(basic(), 2, 22);
+    r.peers[0].run("design.theme", json!({"name": "Harbor"})).expect("theme");
+    settle(&mut r);
+    r.peers[1].run("master.renameLayout", json!({"name": "Renamed"})).expect("rename");
+    settle(&mut r);
+    let before = r.peers[0].doc();
+    r.peers[0].notices.clear();
+    let _ = r.peers[0].run("edit.undo", json!({}));
+    settle(&mut r);
+    converged(&r);
+    assert!(deckcraft_live::extras::deck_differs(&r.peers[0].doc(), &before).is_none(), "nothing of the step was undone");
+    let want = deckcraft_live::step::undo_conflict_text(deckcraft_live::step::WHAT_DESIGN);
+    assert!(r.peers[0].notices.iter().any(|n| n.text == want), "told why: {:?}", r.peers[0].notices);
+}
+
+#[test]
+fn undo_that_would_remove_a_layout_in_use_is_refused() {
+    let mut r = Room::with_steps(basic(), 2, 23);
+    r.peers[0].run("master.insertLayout", json!({"name": "Fresh"})).expect("layout");
+    settle(&mut r);
+    r.peers[1].run("slide.layout", json!({"layout": "Fresh", "index": 1})).expect("use it");
+    settle(&mut r);
+    let used = r.peers[1].doc().slides[1].layout;
+    let _ = r.peers[0].run("edit.undo", json!({}));
+    settle(&mut r);
+    converged(&r);
+    let p = r.peers[0].doc();
+    assert!(p.masters.iter().any(|m| m.layouts.iter().any(|l| l.id == used)), "the layout Bob's slide is on stays");
+}
+
+#[test]
+fn a_step_commands_own_error_is_told() {
+    // Review I2: the command runs at a later pump; its error must still reach the person.
+    let mut r = Room::with_steps(basic(), 2, 24);
+    let got = r.peers[0].run("insert.video", json!({"data": "bm90IGEgdmlkZW8=", "name": "clip.mp4"}));
+    settle(&mut r);
+    let told = got.is_err() || !r.peers[0].notices.is_empty();
+    assert!(told, "the error is told: {got:?} {:?}", r.peers[0].notices);
+    converged(&r);
+}
+
+#[test]
+fn a_waiting_step_acts_on_what_was_selected_when_it_was_given() {
+    // Review I3: Ann's step waits behind Bob's; meanwhile she selects another shape.
+    let mut r = Room::with_steps(basic(), 2, 25);
+    let (alpha, beta) = (find(&r.peers[0].doc(), "alpha"), find(&r.peers[0].doc(), "beta"));
+    r.peers[1].run("file.properties", json!({"title": "Bob first"})).expect("bob");
+    r.peers[0].session.execute("edit.select", &json!({"ids": [alpha.0]})).expect("select");
+    r.peers[0].run("animation.add", json!({"effect": "fade"})).expect("asked");
+    r.peers[0].session.execute("edit.select", &json!({"ids": [beta.0]})).expect("select beta");
+    settle(&mut r);
+    converged(&r);
+    let anims: Vec<_> = r.peers[1].doc().slides[0].animations.iter().map(|a| a.shape).collect();
+    assert!(anims == vec![alpha], "the animation is on alpha, as given: {anims:?}");
+}
+
+#[test]
+fn undo_pressed_while_a_step_waits_runs_after_it() {
+    let mut r = Room::with_steps(basic(), 2, 26);
+    let size = r.peers[0].doc().slide_size;
+    r.peers[1].run("file.properties", json!({"title": "Bob first"})).expect("bob");
+    r.peers[0].run("design.slideSize", json!({"preset": "standard"})).expect("asked");
+    let _ = r.peers[0].run("edit.undo", json!({}));
+    settle(&mut r);
+    converged(&r);
+    assert!(r.peers[1].doc().slide_size == size, "the undo took back the size step, after it ran");
+}
+
+#[test]
+fn a_kept_target_that_is_gone_is_refused_with_a_reason() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 10.0, 10.0], "text": "x"})).expect("box");
+    let doc = s.active().expect("doc").uid;
+    let t = deckcraft_live::step::Target::capture(&s, doc);
+    s.execute("edit.delete", &json!({})).expect("delete");
+    assert!(t.restore(&mut s, doc) == Err(deckcraft_live::step::TARGET_GONE_TEXT));
+}
+
+/// Review I5: how long 40 remote edits take to land on a peer after a 2.4 MB picture step.
+#[test]
+#[ignore = "a timing probe; run by hand"]
+fn probe_remote_landing_with_a_live_picture() {
+    let mut r = Room::with_steps(basic(), 2, 27);
+    let png = deckcraft_engine::cmd::base64_encode(&big_png(900, 900));
+    r.peers[0].run("insert.picture", json!({"data": png, "name": "big.png"})).expect("picture");
+    settle(&mut r);
+    assert!(r.peers[1].doc().media.iter().any(|m| m.data.len() > 2_000_000), "the picture landed");
+    let alpha = find(&r.peers[0].doc(), "alpha");
+    let t = std::time::Instant::now();
+    for i in 0..40 {
+        r.peers[0].run("shape.fill", json!({"ids": [alpha.0], "color": format!("#{:02X}0000", i * 5)})).expect("fill");
+        r.pump(0);
+        r.pump(1);
+    }
+    eprintln!("probe: 40 remote landings took {} ms", t.elapsed().as_millis());
+}
+
+/// A `w`×`h` RGB PNG of noise, stored uncompressed (about 3 bytes a pixel), built here.
+fn big_png(w: u32, h: u32) -> Vec<u8> {
+    fn crc(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for b in data {
+            c ^= u32::from(*b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    // Each row: filter byte 0, then noise.
+    let mut x = 1u32;
+    let mut noise = || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x as u8
+    };
+    let raw: Vec<u8> = (0..h).flat_map(|_| std::iter::once(0u8).chain((0..w * 3).map(|_| noise()).collect::<Vec<_>>())).collect();
+    let mut z = vec![0x78, 0x01];
+    for (i, chunk) in raw.chunks(65535).enumerate() {
+        let last = (i + 1) * 65535 >= raw.len();
+        z.push(u8::from(last));
+        let n = chunk.len() as u16;
+        z.extend_from_slice(&n.to_le_bytes());
+        z.extend_from_slice(&(!n).to_le_bytes());
+        z.extend_from_slice(chunk);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for v in &raw {
+        a = (a + u32::from(*v)) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut out = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    let mut chunk = |kind: &[u8], data: &[u8]| {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut c = kind.to_vec();
+        c.extend_from_slice(data);
+        out.extend_from_slice(&c);
+        out.extend_from_slice(&crc(&c).to_be_bytes());
+    };
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(b"IHDR", &ihdr);
+    chunk(b"IDAT", &z);
+    chunk(b"IEND", &[]);
+    out
+}
+
+#[test]
+fn large_media_go_through_the_blob_store_and_every_peer_fetches_them() {
+    // Review I6: bytes over the inline size are put in the room's store before the step, and the
+    // step names them; the other windows and the saver fetch them back.
+    let mut r = Room::with_steps(basic(), 2, 28);
+    let store = deckcraft_live::blob::MemBlobs::new();
+    for p in &mut r.peers {
+        p.live.set_blob_client(Box::new(store.client()));
+    }
+    let png = big_png(400, 400);
+    let sha = deckcraft_live::blob::sha256_hex(&png);
+    r.peers[0].run("insert.picture", json!({"data": deckcraft_engine::cmd::base64_encode(&png), "name": "big.png"})).expect("picture");
+    settle(&mut r);
+    assert!(store.contains(&sha), "the bytes are in the room's store");
+    let value = r.peers[1]
+        .live
+        .replica()
+        .expect("replica")
+        .extras()
+        .iter()
+        .find(|(k, _)| k.starts_with("media/") && !k.ends_with("_order"))
+        .map(|(_, v)| v.clone());
+    let value = value.expect("a media value");
+    assert!(value.get("blob").is_some() && value.get("data").is_none(), "the step names the bytes, not carries them: {}", value.to_string().len());
+    // As if the other windows were other processes: they fetch the bytes back.
+    deckcraft_live::blob::forget(&sha);
+    for _ in 0..4 {
+        settle(&mut r);
+    }
+    assert!(store.counts().1 > 0, "fetched from the store");
+    converged(&r);
+    assert!(r.peers[1].doc().media.iter().any(|m| *m.data == png), "the other editor has the bytes");
+    assert!(saved(&r).media.iter().any(|m| *m.data == png), "the saver's file has them");
+}

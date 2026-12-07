@@ -231,6 +231,10 @@ impl Room {
             if p.live.holding() || p.live.replica().is_none() {
                 continue;
             }
+            // Still fetching media bytes a step named: it shows the earlier ones until they come.
+            if p.live.replica().is_some_and(|r| !deckcraft_live::extras::unresolved(r.extras()).is_empty()) {
+                continue;
+            }
             // A peer in the middle of a drag shows its own preview, which is shared only at the
             // drop (Ruling D12); a trace that settles the room then (the checkpoint joiner, seed
             // 7) would compare that preview with the replica. Only the drag is exempt (not any
