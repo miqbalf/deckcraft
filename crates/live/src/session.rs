@@ -119,6 +119,8 @@ pub struct DeckLive<H: Hub> {
     pub(crate) pending_puts: std::collections::HashSet<String>,
     /// Downloads: in flight (`INFINITY`) or when to try again (the clock, ms).
     pub(crate) gets: std::collections::HashMap<String, f64>,
+    /// This session's hold on the media bytes it kept: freed when the session goes (review N1).
+    pub(crate) room_blobs: crate::blob::RoomBlobs,
 }
 
 impl<H: Hub> DeckLive<H> {
@@ -202,6 +204,7 @@ impl<H: Hub> DeckLive<H> {
             blobs: None,
             pending_puts: std::collections::HashSet::new(),
             gets: std::collections::HashMap::new(),
+            room_blobs: crate::blob::RoomBlobs::new(),
         };
         if live.clock.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
             live.share_clock();
@@ -489,6 +492,7 @@ impl<H: Hub> DeckLive<H> {
         }
         match class(id) {
             Class::Free | Class::History if !self.core.editable() => return Err(self.core.not_editable()),
+            Class::Off => return Err(crate::gate::off_text(id).to_owned()),
             Class::Free | Class::History | Class::Local | Class::Step => {}
         }
         self.activate(session)?;
@@ -556,6 +560,7 @@ impl<H: Hub> DeckLive<H> {
         let step = self.is_step(id);
         match class(id) {
             Class::Local => Ok(()),
+            Class::Off => Err(crate::gate::off_text(id)),
             _ if step && self.core.editable() && !self.core.steps_available() => Err(crate::step::steps_off_text(self.core.steps_off_reason(), id)),
             Class::Free | Class::History | Class::Step if self.core.editable() => Ok(()),
             _ if matches!(self.core.status(), LiveStatus::ReadOnly) => Err(READ_ONLY_TEXT),
@@ -571,7 +576,7 @@ impl<H: Hub> DeckLive<H> {
         match class(id) {
             Class::Step => true,
             Class::History => self.map.undo.next_is_step(id == "edit.redo"),
-            Class::Free | Class::Local => false,
+            Class::Free | Class::Local | Class::Off => false,
         }
     }
 

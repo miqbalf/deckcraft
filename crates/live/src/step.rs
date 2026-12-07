@@ -274,7 +274,8 @@ impl<H: Hub> DeckLive<H> {
         let mut ran = None;
         for _ in 0..(STEP_QUEUE * 4) {
             if self.step.is_none() {
-                if !self.pending_puts.is_empty() {
+                if !self.pending_puts.is_empty() || session.remote_busy(self.map.doc) || !self.map.held.is_empty() {
+                    // Bytes on their way to the blob store, or a gesture holding a remote change.
                     // The next command's bytes are still on their way to the blob store.
                     break;
                 }
@@ -347,6 +348,16 @@ impl<H: Hub> DeckLive<H> {
         // (review M6).
         let now = self.now();
         self.after(session, now);
+        if session.remote_busy(self.map.doc) || !self.map.held.is_empty() || self.map.resync_wanted {
+            // A drag or a composition of this window still holds a remote change: the command
+            // would run on a deck that is not the room's. The lock goes back and the command waits
+            // for the gesture to end, first in line (review M6).
+            self.core.step_release(None);
+            while self.core.step_poll().is_some() {}
+            self.step = None;
+            self.queued.push_front((d.id.clone(), d.params.clone(), d.target.clone()));
+            return Ok(pending());
+        }
         // On what the person acted on, not what is selected now (review I3).
         if let Err(why) = d.target.restore(session, self.map.doc) {
             self.core.step_release(None);
@@ -420,7 +431,7 @@ impl<H: Hub> DeckLive<H> {
             if bytes.len() > crate::blob::BLOB_MAX {
                 continue;
             }
-            let sha = crate::blob::keep(Arc::clone(&bytes));
+            let sha = crate::blob::keep(Arc::clone(&bytes), &self.room_blobs);
             if self.map.stored.contains(&sha) || self.pending_puts.contains(&sha) {
                 continue;
             }
@@ -449,7 +460,7 @@ impl<H: Hub> DeckLive<H> {
                     }
                 }
                 crate::blob::BlobDone::Got { sha256, result } => {
-                    if result.is_ok_and(|bytes| crate::blob::keep_checked(&sha256, bytes)) {
+                    if result.is_ok_and(|bytes| crate::blob::keep_checked(&sha256, bytes, &self.room_blobs)) {
                         self.gets.remove(&sha256);
                         fetched = true;
                     } else {
@@ -459,6 +470,11 @@ impl<H: Hub> DeckLive<H> {
             }
         }
         if let Some(replica) = self.core.live().doc() {
+            // Bytes another room of this process fetched are held for this one too, so they stay
+            // while it reads them.
+            for sha in crate::extras::stored_names(replica.extras()) {
+                crate::blob::hold(&sha, &self.room_blobs);
+            }
             for sha in crate::extras::unresolved(replica.extras()) {
                 if self.gets.get(&sha).is_none_or(|at| now >= *at) {
                     client.get(&sha);

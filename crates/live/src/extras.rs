@@ -201,6 +201,18 @@ pub fn unresolved(values: &BTreeMap<String, Value>) -> Vec<String> {
         .collect()
 }
 
+/// Every blob store name among `values`.
+#[must_use]
+pub fn stored_names(values: &BTreeMap<String, Value>) -> Vec<String> {
+    values
+        .iter()
+        .filter(|(k, _)| k.starts_with(MEDIA) && k.as_str() != MEDIA_ORDER)
+        .filter_map(|(_, v)| v.get("blob").and_then(|b| b.get("sha256")).and_then(Value::as_str))
+        .filter(|sha| crate::blob::is_sha256(sha))
+        .map(str::to_owned)
+        .collect()
+}
+
 fn media_of(key: &str, v: &Value) -> Option<MediaItem> {
     let mv: MediaValue = read(key, v)?;
     let mut item = mv.item;

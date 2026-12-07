@@ -87,19 +87,19 @@ impl DocumentService for DeckService {
         // `RoomFiles::base` already checked the pinned base against the hash the app gave.
         let base = BaseFile { bytes, name: file_name, expected_sha256: None };
         let mut session = Session::new();
-        let mut live = DeckLive::start(hub, room, &base, Access::Edit, SERVICE_UID, &mut session).map_err(|e| e.to_string())?;
-        let mut minted = None;
+        let live = DeckLive::start(hub, room, &base, Access::Edit, SERVICE_UID, &mut session).map_err(|e| e.to_string())?;
+        let mut doc = DeckWorkerDoc { live, session, room: room.to_owned(), minted: None };
         if let Some((nextcloud, secret)) = BLOB_STORE.get() {
             match craft_live_worker::service_ticket(secret, room_id(room), unix_secs()) {
                 Ok(ticket) => {
                     let routes = deckcraft_live::blob::BlobRoutes::new(&format!("{nextcloud}{BLOB_PATH}"), room_id(room), &ticket);
-                    live.set_blob_client(Box::new(deckcraft_live::blob::HttpBlobs::new(routes)));
-                    minted = Some(std::time::Instant::now());
+                    doc.set_blob_client(Box::new(deckcraft_live::blob::HttpBlobs::new(routes)));
+                    doc.minted = Some(std::time::Instant::now());
                 }
                 Err(e) => log::warn!("live-worker: no blob store ticket for {room}: {e}"),
             }
         }
-        Ok(DeckWorkerDoc { live, session, room: room.to_owned(), minted })
+        Ok(doc)
     }
 
     /// Every editor seeds from the base the app pinned when the room opened, so the worker does too:
@@ -110,6 +110,11 @@ impl DocumentService for DeckService {
 }
 
 impl<H: Hub> DeckWorkerDoc<H> {
+    /// The room's blob store client: K3's routes over HTTP (`open`), or a test's store.
+    pub fn set_blob_client(&mut self, client: Box<dyn deckcraft_live::blob::BlobClient>) {
+        self.live.set_blob_client(client);
+    }
+
     /// The live presentation's slides as the engine holds them now.
     fn slides(&self) -> Vec<Arc<Slide>> {
         let uid = self.live.doc();

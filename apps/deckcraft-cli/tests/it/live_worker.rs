@@ -424,3 +424,77 @@ fn a_room_without_stored_media_has_nothing_unresolved() {
     assert!(rig.doc.unresolved_blobs() == 0);
     assert!(!rig.saved().is_empty());
 }
+
+/// Review N1: the worker holds a room's stored media only while the room is open.
+#[test]
+fn a_closed_room_frees_the_media_the_worker_fetched() {
+    let mut rig = Rig::stepping(&deck_bytes(basic));
+    let store = deckcraft_live::blob::MemBlobs::new();
+    rig.live.set_blob_client(Box::new(store.client()));
+    rig.doc.set_blob_client(Box::new(store.client()));
+    // A noisy 600x200 PNG, over the inline size, built here.
+    let png = noisy_png(600, 200);
+    let sha = deckcraft_live::blob::sha256_hex(&png);
+    rig.live.run(&mut rig.session, "insert.picture", &json!({"data": deckcraft_engine::cmd::base64_encode(&png), "name": "n.png"})).expect("picture");
+    for _ in 0..8 {
+        rig.settle();
+    }
+    assert!(reopened(&rig.saved()).media.iter().any(|m| *m.data == png), "the worker saves the stored bytes");
+    let Rig { live, session, doc, relay: _ } = rig;
+    drop((live, session));
+    assert!(deckcraft_live::blob::known(&sha).is_some(), "the worker's room still holds them");
+    drop(doc);
+    assert!(deckcraft_live::blob::known(&sha).is_none(), "freed with the worker's room");
+}
+
+fn noisy_png(w: u32, h: u32) -> Vec<u8> {
+    fn crc(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for b in data {
+            c ^= u32::from(*b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    let mut x = 7u32;
+    let mut noise = || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x as u8
+    };
+    let raw: Vec<u8> = (0..h).flat_map(|_| std::iter::once(0u8).chain((0..w * 3).map(|_| noise()).collect::<Vec<_>>())).collect();
+    let mut z = vec![0x78, 0x01];
+    let n = raw.chunks(65535).count();
+    for (i, chunk) in raw.chunks(65535).enumerate() {
+        z.push(u8::from(i + 1 == n));
+        let len = chunk.len() as u16;
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&(!len).to_le_bytes());
+        z.extend_from_slice(chunk);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for v in &raw {
+        a = (a + u32::from(*v)) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut out = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    let mut chunk = |kind: &[u8], data: &[u8]| {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut c = kind.to_vec();
+        c.extend_from_slice(data);
+        out.extend_from_slice(&c);
+        out.extend_from_slice(&crc(&c).to_be_bytes());
+    };
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(b"IHDR", &ihdr);
+    chunk(b"IDAT", &z);
+    chunk(b"IEND", &[]);
+    out
+}

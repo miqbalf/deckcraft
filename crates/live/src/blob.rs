@@ -7,8 +7,10 @@
 //! [`BlobClient::poll`], so the browser (async fetch) and the desktop (a thread per request) share
 //! one interface and the pump never blocks. [`MemBlobs`] stands in for the store in tests.
 //!
-//! Bytes are content-addressed, so the bytes this process holds are kept in one table by their
-//! SHA-256 ([`keep`], [`known`]): a rebuild reads them from there, never decoding a value again.
+//! Bytes are content-addressed: the bytes this process holds are in one table by their SHA-256
+//! ([`keep`], [`known`]), so a rebuild reads them from there and never decodes a value again.
+//! Each entry is held by the rooms that kept it ([`RoomBlobs`], one per live session); when the
+//! last of them closes, the bytes go (review N1: the worker serves many rooms over its life).
 //! Every byte read back is checked against its name. The client code follows PdfCraft's
 //! `pdfcraft-live::blob` (lane P1); it belongs in a shared crate once a third app needs it.
 
@@ -38,34 +40,83 @@ pub fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-static STORE: LazyLock<Mutex<HashMap<String, Arc<Vec<u8>>>>> = LazyLock::new(Mutex::default);
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Bytes and the rooms that hold them.
+struct Entry {
+    bytes: Arc<Vec<u8>>,
+    rooms: std::collections::BTreeSet<u64>,
+}
 
-/// Keep `bytes` under their SHA-256 (returned).
-pub fn keep(bytes: Arc<Vec<u8>>) -> String {
+static STORE: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Mutex::default);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+static ROOMS: AtomicU64 = AtomicU64::new(1);
+
+/// One live session's hold on the bytes it kept: dropped with the session, which lets go of them.
+#[derive(Debug)]
+pub struct RoomBlobs(u64);
+
+impl RoomBlobs {
+    #[must_use]
+    pub fn new() -> RoomBlobs {
+        RoomBlobs(ROOMS.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Default for RoomBlobs {
+    fn default() -> Self {
+        RoomBlobs::new()
+    }
+}
+
+impl Drop for RoomBlobs {
+    fn drop(&mut self) {
+        let mut s = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        s.retain(|_, e| {
+            e.rooms.remove(&self.0);
+            !e.rooms.is_empty()
+        });
+    }
+}
+
+/// Keep `bytes` under their SHA-256 (returned) for `room`.
+pub fn keep(bytes: Arc<Vec<u8>>, room: &RoomBlobs) -> String {
     let sha = sha256_hex(&bytes);
     let mut s = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-    if !s.contains_key(&sha) {
-        s.insert(sha.clone(), bytes);
+    let e = s.entry(sha.clone()).or_insert_with(|| {
         GENERATION.fetch_add(1, Ordering::Relaxed);
-    }
+        Entry { bytes, rooms: std::collections::BTreeSet::new() }
+    });
+    e.rooms.insert(room.0);
     sha
 }
 
-/// Keep `bytes` fetched as `sha256`, when they are those bytes. False (and nothing kept) else.
-pub fn keep_checked(sha256: &str, bytes: Vec<u8>) -> bool {
+/// Keep `bytes` fetched as `sha256` for `room`, when they are those bytes. False (and nothing
+/// kept) else.
+pub fn keep_checked(sha256: &str, bytes: Vec<u8>, room: &RoomBlobs) -> bool {
     if sha256_hex(&bytes) != sha256 {
         log::warn!("deckcraft-live: the blob store gave other bytes for {sha256}");
         return false;
     }
-    keep(Arc::new(bytes));
+    keep(Arc::new(bytes), room);
     true
 }
 
-/// The bytes named `sha256`, when this process has them.
+/// `room` holds the bytes named `sha256` too, when this process has them.
+pub fn hold(sha256: &str, room: &RoomBlobs) {
+    if let Some(e) = STORE.lock().unwrap_or_else(PoisonError::into_inner).get_mut(sha256) {
+        e.rooms.insert(room.0);
+    }
+}
+
+/// The bytes named `sha256`, when a room of this process holds them.
 #[must_use]
 pub fn known(sha256: &str) -> Option<Arc<Vec<u8>>> {
-    STORE.lock().unwrap_or_else(PoisonError::into_inner).get(sha256).cloned()
+    STORE.lock().unwrap_or_else(PoisonError::into_inner).get(sha256).map(|e| Arc::clone(&e.bytes))
+}
+
+/// How many blobs this process holds (tests, and a worker's health line).
+#[must_use]
+pub fn held() -> usize {
+    STORE.lock().unwrap_or_else(PoisonError::into_inner).len()
 }
 
 /// Drop the bytes named `sha256` from this process (tests: as if another window had them).
@@ -424,10 +475,22 @@ mod tests {
 
     #[test]
     fn kept_bytes_are_found_by_their_name_and_other_bytes_are_refused() {
+        let room = RoomBlobs::new();
         let b = Arc::new(b"some picture bytes".to_vec());
-        let sha = keep(b.clone());
+        let sha = keep(b.clone(), &room);
         assert!(is_sha256(&sha) && known(&sha).is_some_and(|k| *k == *b));
-        assert!(!keep_checked(&sha256_hex(b"x"), b"y".to_vec()), "bytes that are not the name are refused");
+        assert!(!keep_checked(&sha256_hex(b"x"), b"y".to_vec(), &room), "bytes that are not the name are refused");
+    }
+
+    #[test]
+    fn bytes_go_when_the_last_room_holding_them_closes() {
+        let (a, b) = (RoomBlobs::new(), RoomBlobs::new());
+        let sha = keep(Arc::new(b"held by two rooms".to_vec()), &a);
+        keep(Arc::new(b"held by two rooms".to_vec()), &b);
+        drop(a);
+        assert!(known(&sha).is_some(), "the other room still holds them");
+        drop(b);
+        assert!(known(&sha).is_none(), "freed with the last room");
     }
 
     #[test]
