@@ -231,6 +231,18 @@ fn split_origin(url: &str) -> Option<(String, &str, &str)> {
 }
 
 impl SessionFile {
+    /// The room's blob store routes (craft_office lane K3) under the server's `/index.php`, with
+    /// the session's ticket; `None` when the server is not an `http(s)` URL.
+    #[must_use]
+    pub fn blob_routes(&self) -> Option<crate::blob::BlobRoutes> {
+        let (scheme, host, path) = split_origin(&self.server)?;
+        if !matches!(scheme.as_str(), "http" | "https") {
+            return None;
+        }
+        let base = format!("{scheme}://{host}{}/index.php/apps/craft_office/live/blob", path.trim_end_matches('/'));
+        Some(crate::blob::BlobRoutes::new(&base, &self.room, &self.ticket))
+    }
+
     /// The relay to connect to, as an absolute `http(s)` URL on the server's own host: a path is
     /// taken on the server, a `ws(s)` URL as its `http(s)` twin. A relay on another host is
     /// refused, so the ticket goes nowhere else (as the web app's same-host rule).

@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+pub mod blob;
 pub mod build;
 pub mod desktop;
 pub mod doc;

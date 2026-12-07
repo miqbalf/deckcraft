@@ -12,7 +12,9 @@ workspace = true
 # An in-memory relay so tests can join a real session with no server (dev use only).
 test-util = ["craft-live/test-util"]
 # The native socket hub: the desktop app's live sessions ([`desktop`]) and the relay tests.
-native-hub = ["craft-collab/native-hub", "dep:tokio"]
+native-hub = ["craft-collab/native-hub", "dep:tokio", "blob-http"]
+# The room's blob store over native HTTP (`blob::HttpBlobs`): the desktop app's media uploads.
+blob-http = ["dep:ureq"]
 
 [dependencies]
 deckcraft-model = { workspace = true }
@@ -32,6 +34,8 @@ chrono = { workspace = true }
 base64 = { workspace = true }
 # The desktop hub connects in the background (`desktop::LazyHub`); already in Cargo.lock.
 tokio = { version = "1", features = ["rt", "time"], optional = true }
+# The blob store's HTTP client (feature `blob-http`); already in Cargo.lock (craft-update uses it).
+ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"], optional = true }
 
 # The local wall clock for the unmerged copy's name (no clock on wasm: the host gives one).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
