@@ -125,6 +125,7 @@ fn live_worker_cmd(args: &[String]) -> Result<(), String> {
         .and_then(|cfg| cfg.with_max_rooms(std::env::var("CRAFT_WORKER_MAX_ROOMS").ok().as_deref()))
         .and_then(|cfg| live_worker::with_exclusive_steps_flag(cfg, steps.as_deref(), std::env::var("CRAFT_STEP_AUDIT_ROUTE").ok().as_deref()))
         .map_err(|e| format!("live-worker: {e}"))?;
+    live_worker::set_blob_store(&cfg.nextcloud, cfg.relay_secret.clone());
     craft_live_worker::serve(cfg, live_worker::DeckService).map_err(|e| format!("live-worker: {e}"))
 }
 

@@ -32,6 +32,30 @@ pub struct DeckWorkerDoc<H: Hub> {
     session: Session,
     /// The room's document id (`doc:<room>`), for the log; never a ticket.
     room: String,
+    /// When the blob store's service ticket was last minted (it lasts 600 s).
+    minted: Option<std::time::Instant>,
+}
+
+/// The room's blob store (craft_office lane K3) under the Nextcloud URL: the worker fetches the
+/// media bytes a step named there before it saves ([`set_blob_store`]).
+static BLOB_STORE: std::sync::OnceLock<(String, Arc<craft_live_worker::Secret>)> = std::sync::OnceLock::new();
+
+/// The app's blob route under the Nextcloud URL.
+const BLOB_PATH: &str = "/index.php/apps/craft_office/live/blob";
+
+/// Fetch step media from `nextcloud`'s blob store, with service tickets minted with
+/// `relay_secret` (as the worker's relay tickets are).
+pub fn set_blob_store(nextcloud: &str, relay_secret: Arc<craft_live_worker::Secret>) {
+    let _ = BLOB_STORE.set((nextcloud.trim_end_matches('/').to_owned(), relay_secret));
+}
+
+fn unix_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The room id as the app and its blob store know it (no `doc:` prefix).
+fn room_id(room: &str) -> &str {
+    room.strip_prefix("doc:").unwrap_or(room)
 }
 
 impl DocumentService for DeckService {
@@ -63,8 +87,19 @@ impl DocumentService for DeckService {
         // `RoomFiles::base` already checked the pinned base against the hash the app gave.
         let base = BaseFile { bytes, name: file_name, expected_sha256: None };
         let mut session = Session::new();
-        let live = DeckLive::start(hub, room, &base, Access::Edit, SERVICE_UID, &mut session).map_err(|e| e.to_string())?;
-        Ok(DeckWorkerDoc { live, session, room: room.to_owned() })
+        let mut live = DeckLive::start(hub, room, &base, Access::Edit, SERVICE_UID, &mut session).map_err(|e| e.to_string())?;
+        let mut minted = None;
+        if let Some((nextcloud, secret)) = BLOB_STORE.get() {
+            match craft_live_worker::service_ticket(secret, room_id(room), unix_secs()) {
+                Ok(ticket) => {
+                    let routes = deckcraft_live::blob::BlobRoutes::new(&format!("{nextcloud}{BLOB_PATH}"), room_id(room), &ticket);
+                    live.set_blob_client(Box::new(deckcraft_live::blob::HttpBlobs::new(routes)));
+                    minted = Some(std::time::Instant::now());
+                }
+                Err(e) => log::warn!("live-worker: no blob store ticket for {room}: {e}"),
+            }
+        }
+        Ok(DeckWorkerDoc { live, session, room: room.to_owned(), minted })
     }
 
     /// Every editor seeds from the base the app pinned when the room opened, so the worker does too:
@@ -96,6 +131,14 @@ impl<H: Hub> LiveDocument<H> for DeckWorkerDoc<H> {
     }
 
     fn pump(&mut self) -> usize {
+        // The blob store's service ticket, fresh well inside its 600 s.
+        if self.minted.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(300))
+            && let Some((_, secret)) = BLOB_STORE.get()
+            && let Ok(ticket) = craft_live_worker::service_ticket(secret, room_id(&self.room), unix_secs())
+        {
+            self.live.renew_blob_ticket(&ticket);
+            self.minted = Some(std::time::Instant::now());
+        }
         self.live.pump(&mut self.session).iter().filter(|p| uid_of(&p.id) != SERVICE_UID).count()
     }
 
@@ -118,6 +161,12 @@ impl<H: Hub> LiveDocument<H> for DeckWorkerDoc<H> {
     /// before they are handed out, so an unreadable file is never written over the last good
     /// one: an error stops the room's saving instead. The state is never compared or hashed: its
     /// bytes are not canonical (L3 M6).
+    /// Media a step named in the blob store that this worker has not fetched yet: no file is
+    /// written while any is missing (`pump` fetches them).
+    fn unresolved_blobs(&self) -> usize {
+        self.live.replica().map_or(0, |r| deckcraft_live::extras::unresolved(r.extras()).len())
+    }
+
     fn save(&self, state: &[u8], name: &str) -> Result<Vec<u8>, String> {
         if !is_pptx(name) {
             return Err(DeckService.refusal(name));

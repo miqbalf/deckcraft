@@ -535,6 +535,12 @@ impl Live {
                 // The page's clock (Unix ms) for the link and the hold budget, and its local time
                 // for the unmerged copy's name.
                 live.set_clock(Box::new(js_sys::Date::now));
+                // The room's blob store, beside the base file on this page's own origin: media
+                // over the inline size go through it (design 2.8).
+                match blob_routes(&message.file_url, &message.room, message.ticket()) {
+                    Ok(routes) => live.set_blob_client(Box::new(crate::blobs::WebBlobs::new(routes))),
+                    Err(e) => log::warn!("live: no blob store: {e}"),
+                }
                 live.set_wall_clock(Box::new(local_now));
                 app.start_live(live);
                 self.joining.borrow_mut().joined(&message.room, access);
@@ -615,10 +621,18 @@ fn refresh_ticket(app: &mut SlideApp, ticket: &str) -> bool {
     match app.live.as_mut() {
         Some(live) => {
             live.live_mut().core_mut().hub_mut().set_token(ticket.to_owned());
+            live.live_mut().renew_blob_ticket(ticket);
             true
         }
         None => false,
     }
+}
+
+/// The room's blob routes on the page's own origin.
+fn blob_routes(file_url: &str, room: &str, ticket: &str) -> Result<deckcraft_live::blob::BlobRoutes, String> {
+    let base = crate::live_ticket::blob_base(file_url).ok_or("the file address is not the server's base file")?;
+    let origin = web_sys::window().ok_or("no window")?.location().origin().map_err(|_| "no page origin")?;
+    Ok(deckcraft_live::blob::BlobRoutes::new(&format!("{origin}{base}"), room, ticket))
 }
 
 fn tell(app: &mut SlideApp, text: &str) {

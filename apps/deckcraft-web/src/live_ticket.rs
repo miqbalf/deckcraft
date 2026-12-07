@@ -73,6 +73,20 @@ pub fn same_host(protocol: &str, host: &str, page_host: &str) -> bool {
     matches!(protocol, "http:" | "https:" | "ws:" | "wss:") && !host.is_empty() && host.eq_ignore_ascii_case(page_host)
 }
 
+/// The blob store's address for the room whose base file is at `file_url`: the same server
+/// prefix, `…/live/blob`. `None` when the file URL is not the server's base route, so a forged
+/// `fileUrl` never sends the ticket elsewhere.
+#[must_use]
+pub fn blob_base(file_url: &str) -> Option<String> {
+    const BASE_ROUTE: &str = "/apps/craft_office/live/base/";
+    if !file_url.starts_with('/') || file_url.starts_with("//") {
+        return None;
+    }
+    let path = file_url.split(['?', '#']).next()?;
+    let at = path.find(BASE_ROUTE)?;
+    Some(format!("{}/apps/craft_office/live/blob", &path[..at]))
+}
+
 /// The hash the room says its base file has: the `sha256` query parameter of the file URL, 64 hex
 /// digits. `None` when there is none or it is not a SHA-256.
 #[must_use]
@@ -415,5 +429,11 @@ mod tests {
         assert!(page_dirty(false, false, false, true), "a copy waits after the link ended");
         assert!(page_dirty(false, true, false, false));
         assert!(!page_dirty(false, false, true, false));
+    }
+    #[test]
+    fn the_blob_route_is_the_base_files_servers_own() {
+        assert_eq!(blob_base("/index.php/apps/craft_office/live/base/42?sha256=ab").as_deref(), Some("/index.php/apps/craft_office/live/blob"));
+        assert_eq!(blob_base("https://evil.example/apps/craft_office/live/base/42"), None);
+        assert_eq!(blob_base("//evil.example/apps/craft_office/live/base/42"), None);
     }
 }

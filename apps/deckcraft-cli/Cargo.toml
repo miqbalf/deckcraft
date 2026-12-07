@@ -21,7 +21,8 @@ serde_json = { workspace = true }
 # craft-live-worker's, shared by every Craft app; src/live_worker.rs is DeckCraft's service on it.
 # The collab-craft crates come from miqbalf/collab-craft at one rev, departing from AGENTS.md
 # rule 10 by owner decision.
-deckcraft-live = { workspace = true }
+# `blob-http`: the worker fetches media from the room's blob store before it saves.
+deckcraft-live = { workspace = true, features = ["blob-http"] }
 deckcraft-model = { workspace = true }
 craft-live-worker = { workspace = true }
 craft-live = { workspace = true }

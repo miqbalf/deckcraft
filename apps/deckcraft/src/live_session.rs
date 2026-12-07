@@ -113,7 +113,11 @@ fn start(app: &mut SlideApp, session: &Path, file: &str) -> Result<DesktopLive, 
     let base = BaseFile { bytes: &bytes, name: &name, expected_sha256: Some(sha) };
     let uid = s.uid().unwrap_or_else(|| "user".to_owned());
     match DeckLive::start(hub, &s.doc(), &base, s.access(), &uid, &mut app.session) {
-        Ok(live) => {
+        Ok(mut live) => {
+            // The room's blob store: media over the inline size go through it (design 2.8).
+            if let Some(routes) = s.blob_routes() {
+                live.set_blob_client(Box::new(deckcraft_live::blob::HttpBlobs::new(routes)));
+            }
             app.live_saved_by_room = true;
             app.start_live(live);
             log::info!("live: joining room {} for file {:?}", s.room, s.file_id);
@@ -194,6 +198,7 @@ impl DesktopLive {
         match change {
             Some(Change::Ticket(ticket)) => {
                 if let Some(lu) = app.live.as_mut() {
+                    lu.live_mut().renew_blob_ticket(&ticket);
                     lu.live_mut().core_mut().hub_mut().set_token(ticket);
                 }
             }

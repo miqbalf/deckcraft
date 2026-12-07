@@ -412,3 +412,15 @@ fn the_worker_names_the_editors_schema_and_takes_the_steps_switch() {
     assert!(service::with_exclusive_steps_flag(cfg(), Some("off"), None).is_ok());
     assert!(service::with_exclusive_steps_flag(cfg(), Some("of"), None).is_err(), "a typo is refused, never read as on");
 }
+
+/// With a blob store configured, a room whose steps named no stored bytes has nothing to fetch:
+/// the worker saves at once.
+#[test]
+fn a_room_without_stored_media_has_nothing_unresolved() {
+    let secret = craft_live_worker::Secret::new("CRAFT_RELAY_SECRET", Some("a7Qz9Lm2Xc4Vb8Nn1Ks6Dd3Ff5Gg0Hh7Jj")).expect("secret");
+    service::set_blob_store("http://cloud.test", Arc::new(secret));
+    let mut rig = Rig::stepping(&deck_bytes(basic));
+    rig.settle();
+    assert!(rig.doc.unresolved_blobs() == 0);
+    assert!(!rig.saved().is_empty());
+}
