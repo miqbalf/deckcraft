@@ -139,7 +139,11 @@ impl<H: Hub> DeckLive<H> {
         if !base.name.to_ascii_lowercase().ends_with(".pptx") {
             return Err(LiveFail::Open("only .pptx files are edited live".into()));
         }
-        let deck = deckcraft_engine::cmd::file::open_presentation(base.name, base.bytes).map_err(|e| LiveFail::Open(e.to_string()))?;
+        let mut deck = deckcraft_engine::cmd::file::open_presentation(base.name, base.bytes).map_err(|e| LiveFail::Open(e.to_string()))?;
+        // The room keys shapes by id across the deck; a file numbers them per slide.
+        if !crate::seed::unique_shape_ids(&mut deck) {
+            return Err(LiveFail::Open("the presentation has too many shapes to edit live".into()));
+        }
         let deck = Arc::new(deck);
         let seed = DeckSeed::new(base.bytes, deck.clone());
         let replica = DeckDoc::seeded(&seed).map_err(LiveFail::Live)?;

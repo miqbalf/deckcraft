@@ -44,12 +44,13 @@ env:
   # Baked in at compile time (crates/live: option_env!). It must equal the web build's id, or the
   # relay refuses the desktop app (room schema deckcraft/<SCHEMA_REV>_<id>). A push run has no
   # inputs: the default.
-  # Lane D1 raised SCHEMA_REV to 3 (crates/live/src/schema.rs: the extras root of exclusive steps).
-  # The room's schema is deckcraft/3_<id>, and steps run only while every editor and the worker
+  # Lane D1 raised SCHEMA_REV to 3 (crates/live/src/schema.rs: the extras root of exclusive steps);
+  # the seed's deck-unique shape ids raised it to 4.
+  # The room's schema is deckcraft/4_<id>, and steps run only while every editor and the worker
   # name exactly the same string: the web build, the worker (deckcraft-cli live-worker) and this
   # desktop build must all be built with this one id, or the room turns steps off for everyone
   # ("older or different version"). The checks below grep the binaries for the literal
-  # deckcraft/3_, which is deckcraft_live::schema::SCHEMA_PREFIX: change both together (a unit
+  # deckcraft/4_, which is deckcraft_live::schema::SCHEMA_PREFIX: change both together (a unit
   # test reads this file).
   # D1 go-live, hard cut: the worker first (it names its schema; a D1 worker is refused from a
   # deckcraft/2_* room and a D0 worker from a D1 room), then the web build, then this desktop
@@ -101,9 +102,9 @@ jobs:
           seen=0
           for f in target/macos-package/*.app/Contents/MacOS/* target/macos-package/"$APP"-cli-*/"$APP"-cli; do
             [ -f "$f" ] || continue
-            if grep -a -q "deckcraft/3_" "$f"; then
+            if grep -a -q "deckcraft/4_" "$f"; then
               seen=1
-              if grep -a -q "$DECKCRAFT_LIVE_BUILD" "$f"; then echo "ok: $f has deckcraft/3_ and $DECKCRAFT_LIVE_BUILD"; else echo "::error::$f has deckcraft/3_ but not $DECKCRAFT_LIVE_BUILD"; exit 1; fi
+              if grep -a -q "$DECKCRAFT_LIVE_BUILD" "$f"; then echo "ok: $f has deckcraft/4_ and $DECKCRAFT_LIVE_BUILD"; else echo "::error::$f has deckcraft/4_ but not $DECKCRAFT_LIVE_BUILD"; exit 1; fi
             else
               echo "no live schema in $f"
             fi
@@ -111,9 +112,9 @@ jobs:
           # The desktop app joins rooms only where its source calls schema() (feat/desktop-live); a
           # source without it has no desktop live editing, so no binary needs the id yet.
           if grep -rqE 'schema\(\)' "apps/$APP/src"; then
-            [ "$seen" = 1 ] || { echo "::error::apps/$APP joins live rooms, but no binary carries the deckcraft/3_ live schema"; exit 1; }
+            [ "$seen" = 1 ] || { echo "::error::apps/$APP joins live rooms, but no binary carries the deckcraft/4_ live schema"; exit 1; }
           else
-            echo "::notice::apps/$APP has no desktop live editing in this source (no schema() call), so no binary carries deckcraft/3_$DECKCRAFT_LIVE_BUILD"
+            echo "::notice::apps/$APP has no desktop live editing in this source (no schema() call), so no binary carries deckcraft/4_$DECKCRAFT_LIVE_BUILD"
           fi
       - name: Zip the app, check both, the DMG and the zip
         id: check
@@ -198,9 +199,9 @@ jobs:
           seen=0
           for f in target/linux-package/root/usr/bin/"$APP" target/linux-package/root/usr/bin/"$APP"-cli; do
             [ -f "$f" ] || continue
-            if grep -a -q "deckcraft/3_" "$f"; then
+            if grep -a -q "deckcraft/4_" "$f"; then
               seen=1
-              if grep -a -q "$DECKCRAFT_LIVE_BUILD" "$f"; then echo "ok: $f has deckcraft/3_ and $DECKCRAFT_LIVE_BUILD"; else echo "::error::$f has deckcraft/3_ but not $DECKCRAFT_LIVE_BUILD"; exit 1; fi
+              if grep -a -q "$DECKCRAFT_LIVE_BUILD" "$f"; then echo "ok: $f has deckcraft/4_ and $DECKCRAFT_LIVE_BUILD"; else echo "::error::$f has deckcraft/4_ but not $DECKCRAFT_LIVE_BUILD"; exit 1; fi
             else
               echo "no live schema in $f"
             fi
@@ -208,9 +209,9 @@ jobs:
           # The desktop app joins rooms only where its source calls schema() (feat/desktop-live); a
           # source without it has no desktop live editing, so no binary needs the id yet.
           if grep -rqE 'schema\(\)' "apps/$APP/src"; then
-            [ "$seen" = 1 ] || { echo "::error::apps/$APP joins live rooms, but no binary carries the deckcraft/3_ live schema"; exit 1; }
+            [ "$seen" = 1 ] || { echo "::error::apps/$APP joins live rooms, but no binary carries the deckcraft/4_ live schema"; exit 1; }
           else
-            echo "::notice::apps/$APP has no desktop live editing in this source (no schema() call), so no binary carries deckcraft/3_$DECKCRAFT_LIVE_BUILD"
+            echo "::notice::apps/$APP has no desktop live editing in this source (no schema() call), so no binary carries deckcraft/4_$DECKCRAFT_LIVE_BUILD"
           fi
       - name: Add the user install script to the tarball
         run: |
@@ -303,9 +304,9 @@ jobs:
           seen=0
           for f in target/windows-package/x64/"$APP".exe target/windows-package/x64/"$APP"-cli.exe; do
             [ -f "$f" ] || continue
-            if grep -a -q "deckcraft/3_" "$f"; then
+            if grep -a -q "deckcraft/4_" "$f"; then
               seen=1
-              if grep -a -q "$DECKCRAFT_LIVE_BUILD" "$f"; then echo "ok: $f has deckcraft/3_ and $DECKCRAFT_LIVE_BUILD"; else echo "::error::$f has deckcraft/3_ but not $DECKCRAFT_LIVE_BUILD"; exit 1; fi
+              if grep -a -q "$DECKCRAFT_LIVE_BUILD" "$f"; then echo "ok: $f has deckcraft/4_ and $DECKCRAFT_LIVE_BUILD"; else echo "::error::$f has deckcraft/4_ but not $DECKCRAFT_LIVE_BUILD"; exit 1; fi
             else
               echo "no live schema in $f"
             fi
@@ -313,9 +314,9 @@ jobs:
           # The desktop app joins rooms only where its source calls schema() (feat/desktop-live); a
           # source without it has no desktop live editing, so no binary needs the id yet.
           if grep -rqE 'schema\(\)' "apps/$APP/src"; then
-            [ "$seen" = 1 ] || { echo "::error::apps/$APP joins live rooms, but no binary carries the deckcraft/3_ live schema"; exit 1; }
+            [ "$seen" = 1 ] || { echo "::error::apps/$APP joins live rooms, but no binary carries the deckcraft/4_ live schema"; exit 1; }
           else
-            echo "::notice::apps/$APP has no desktop live editing in this source (no schema() call), so no binary carries deckcraft/3_$DECKCRAFT_LIVE_BUILD"
+            echo "::notice::apps/$APP has no desktop live editing in this source (no schema() call), so no binary carries deckcraft/4_$DECKCRAFT_LIVE_BUILD"
           fi
       - name: Check the portable zip
         shell: pwsh
@@ -386,7 +387,7 @@ jobs:
             echo "## Live editing"
             echo
             if grep -rqE 'schema\(\)' "apps/$APP/src"; then
-              echo "Live editing works with servers running DeckCraft web build $DECKCRAFT_LIVE_BUILD: this build joins only rooms of that web build (\`deckcraft/3_$DECKCRAFT_LIVE_BUILD\`)."
+              echo "Live editing works with servers running DeckCraft web build $DECKCRAFT_LIVE_BUILD: this build joins only rooms of that web build (\`deckcraft/4_$DECKCRAFT_LIVE_BUILD\`)."
             else
               echo "This desktop build has no live editing yet; it opens and saves files as usual."
             fi

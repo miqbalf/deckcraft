@@ -92,14 +92,16 @@ pub const UPDATE_BUDGET: usize = 640 * 1024;
 /// 1: M1 (L1-L8). 2: lane D0: the slide keys `notesBody` and `section`, a shape's `parent`
 /// written live (group, ungroup), sections and custom shows derived by the rebuild. 3: lane D1:
 /// the `extras` root of exclusive steps ([`crate::extras`], whose value shapes are
-/// [`crate::extras::EXTRAS_FORMAT`] 1).
-pub const SCHEMA_REV: u32 = 3;
+/// [`crate::extras::EXTRAS_FORMAT`] 1). 4: the seed gives a shape whose id an earlier slide
+/// already uses a fresh id ([`crate::seed::unique_shape_ids`]), so a file that numbers shapes per
+/// slide seeds every slide's shapes; a build before it seeds the same bytes to other entries.
+pub const SCHEMA_REV: u32 = 4;
 
 /// The literal start of this revision's schema string, `deckcraft/<SCHEMA_REV>_`. The release
 /// workflow greps the desktop binaries for it (`.github/workflows/udincraft-release.yml`), so it
 /// stays a literal in the binary: change it together with [`SCHEMA_REV`] and the workflow (unit
 /// tests check all three agree).
-pub const SCHEMA_PREFIX: &str = "deckcraft/3_";
+pub const SCHEMA_PREFIX: &str = "deckcraft/4_";
 
 /// The relay's schema string for this build: `deckcraft/<SCHEMA_REV>_<build>` (Ruling D1).
 /// `<build>` is the compile-time `DECKCRAFT_LIVE_BUILD` (ASCII letters and digits, at most 40),
