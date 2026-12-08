@@ -77,11 +77,11 @@ fn concurrent_adds_on_renumbered_slides_converge() {
 }
 
 /// What the document service writes for `room` (`live_worker::save`): the replica over the
-/// base, live-minted ids given deck-wide ones, as `.pptx`.
+/// base, live-minted ids given their file ids, as `.pptx`.
 fn saved(room: &Room) -> Vec<u8> {
     let p = &room.peers[0];
     let mut deck = deck_from_doc(p.live.base(), p.live.replica().expect("replica"));
-    assert!(deckcraft_live::seed::unique_shape_ids(&mut deck));
+    assert!(deckcraft_live::seed::file_shape_ids(&mut deck));
     deckcraft_engine::cmd::file::save_bytes(&deck, "pptx").expect("save")
 }
 
@@ -186,4 +186,28 @@ fn concurrent_adds_keep_earlier_file_ids_across_saves() {
         }
         assert_eq!(saved(&room), saved(&room), "seed {seed}: the same room writes the same file");
     }
+}
+
+/// A base counter so high that a space's stretch would reach `i32::MAX` (the writer's limit):
+/// those live-minted ids take the lowest free ids above the counter instead, still unique, below
+/// the limit, and with the slide's connector ends following.
+#[test]
+fn file_ids_near_the_top_fall_back_to_free_ids() {
+    use deckcraft_model::{LIVE_ID_BASE, ShapeKind};
+    let mut p = Presentation::default();
+    p.slides.clear();
+    let top = i32::MAX as u32 - 70_000;
+    p.next_id = top;
+    let a = ShapeId(LIVE_ID_BASE | 1 << 16 | 3);
+    let b = ShapeId(LIVE_ID_BASE | 9 << 16);
+    let mut link = Shape { id: ShapeId(LIVE_ID_BASE | 9 << 16 | 1), ..Default::default() };
+    link.kind = ShapeKind::Connector { start: Some((a, 0)), end: Some((b, 2)) };
+    let shapes =
+        vec![Shape { id: ShapeId(top), ..Default::default() }, Shape { id: a, ..Default::default() }, Shape { id: b, ..Default::default() }, link];
+    p.slides.push(Arc::new(Slide { id: SlideId(256), shapes, ..Default::default() }));
+    assert!(deckcraft_live::seed::file_shape_ids(&mut p));
+    let ids = ids_by_slide(&p)[0].clone();
+    assert_eq!(ids, vec![top, top + 4, top + 1, top + 2], "space 1 keeps its stretch; space 9 takes free ids");
+    let ShapeKind::Connector { start: Some((s, 0)), end: Some((e, 2)) } = p.slides[0].shapes[3].kind else { panic!("connector") };
+    assert_eq!((s.0, e.0), (top + 4, top + 1), "the connector's ends follow");
 }

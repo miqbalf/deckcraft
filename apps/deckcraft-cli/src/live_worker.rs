@@ -177,10 +177,11 @@ impl<H: Hub> LiveDocument<H> for DeckWorkerDoc<H> {
             return Err(DeckService.refusal(name));
         }
         let mut deck = deck_from_state(self.live.base(), state).map_err(|e| e.to_string())?;
-        // Shapes added live carry live-minted ids, which the `.pptx` writer renumbers per slide
-        // into ids a later slide may hold: give them deck-wide ids first, so the next live
-        // session on the saved file moves no id.
-        if !deckcraft_live::seed::unique_shape_ids(&mut deck) {
+        // Shapes added live carry live-minted ids, the room's keys for them for as long as it
+        // lives, which the `.pptx` writer would renumber per slide into ids a later slide may
+        // hold: give them deck-wide file ids first, the same in every save of the room (whatever
+        // changed elsewhere, and after a restart), so the next live session moves no id.
+        if !deckcraft_live::seed::file_shape_ids(&mut deck) {
             return Err("the presentation has too many shapes to write".to_owned());
         }
         let bytes = deckcraft_engine::cmd::file::save_bytes(&deck, "pptx").map_err(|e| e.to_string())?;
