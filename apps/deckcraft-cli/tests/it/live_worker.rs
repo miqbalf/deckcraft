@@ -557,3 +557,85 @@ fn live_added_shapes_keep_their_file_ids_in_every_save_of_the_room() {
     assert_eq!(third, second, "a restarted worker writes the same ids");
     assert!(rig.id("late1").0 >= LIVE_ID_BASE, "the room still keys late1 by its live-minted id");
 }
+
+/// The part `name` of the package `bytes`, as text.
+fn part(bytes: &[u8], name: &str) -> String {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a zip package");
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut z.by_name(name).unwrap_or_else(|_| panic!("{name} in the package")), &mut s).expect("read");
+    s
+}
+
+/// The `id` of every `<tag ` element of `xml`, in order.
+fn element_ids(xml: &str, tag: &str) -> Vec<u64> {
+    xml.match_indices(&format!("<{tag} "))
+        .map(|(at, _)| {
+            let rest = &xml[at..];
+            let rest = &rest[..rest.find('>').expect("element end")];
+            let v = rest.split(" id=\"").nth(1).expect("an id").split('"').next().expect("id value");
+            v.parse().unwrap_or_else(|_| panic!("{tag} id {v:?}"))
+        })
+        .collect()
+}
+
+/// The slide, master and layout ids of the saved file `bytes`: every `sldId` is 256 + its
+/// position (256..2^31 as the schema wants), every `sldMasterId`/`sldLayoutId` is unique and at
+/// or above 2^31 (below 2^32). Returns the `presentation.xml` id lists.
+fn checked_part_ids(bytes: &[u8], slides: usize) -> (Vec<u64>, Vec<u64>) {
+    let pres = part(bytes, "ppt/presentation.xml");
+    let sld = element_ids(&pres, "p:sldId");
+    assert_eq!(sld, (256..256 + slides as u64).collect::<Vec<_>>(), "sldId is 256 + position");
+    let mut big = element_ids(&pres, "p:sldMasterId");
+    let masters = big.len();
+    let z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a zip package");
+    let names: Vec<String> = z.file_names().filter(|n| n.starts_with("ppt/slideMasters/") && n.ends_with(".xml")).map(String::from).collect();
+    for name in names {
+        big.extend(element_ids(&part(bytes, &name), "p:sldLayoutId"));
+    }
+    assert!(masters > 0 && big.len() > masters, "masters and layouts are listed: {big:?}");
+    assert!(big.iter().all(|id| (1u64 << 31..1u64 << 32).contains(id)), "master and layout ids in 2^31..2^32: {big:?}");
+    assert_eq!(big.iter().collect::<std::collections::HashSet<_>>().len(), big.len(), "unique: {big:?}");
+    (sld, big)
+}
+
+/// Slides added live carry live-minted ids, as their shapes do, but no model slide, master or
+/// layout id reaches the file: the writer numbers `sldId` by position (256 + index, so always
+/// valid, unique and in slide order) and masters and layouts from 2^31 on, and the reader gives
+/// every slide a fresh id. So a live-added or duplicated slide has a valid file id, the same in
+/// every save of the room and after a worker restart, and one that follows a move or a delete as
+/// every save of DeckCraft does (the file names a slide by its place, never by the room's key).
+#[test]
+fn live_added_slides_get_valid_positional_file_ids_in_every_save() {
+    let bytes = deck_bytes(basic);
+    let mut rig = Rig::new(&bytes);
+    rig.run("slide.go", json!({"index": 0}));
+    rig.run("slide.new", json!({"layout": "titleOnly", "title": "Live A"}));
+    rig.run("slide.duplicate", json!({"index": 2}));
+    add_named(&mut rig, 1, "on live A");
+    let live = rig.deck().slides.iter().filter(|s| s.id.0 >= LIVE_ID_BASE).count();
+    assert_eq!(live, 2, "the new and the duplicated slide are minted live");
+
+    let first = rig.saved();
+    let (_, layouts) = checked_part_ids(&first, 5);
+    let reopened_first = reopened(&first);
+    assert_eq!(finger(&reopened_first), finger(&rig.deck()), "the file is the editor's deck");
+    assert!(reopened_first.slides.iter().all(|s| s.id.0 < LIVE_ID_BASE), "no live slide id in the reopened file");
+
+    // A worker restart on the same room writes the same ids.
+    let hub = rig.relay.connect_with_caps(SERVICE_UID, "Document service", true, &[]);
+    rig.doc = DeckService.open(hub, ROOM, NAME, &bytes).expect("the restarted service opens the room");
+    rig.settle();
+    let second = rig.saved();
+    assert_eq!(part(&second, "ppt/presentation.xml"), part(&first, "ppt/presentation.xml"), "a restart writes the same ids");
+    assert_eq!(named_ids(&reopened(&second)), named_ids(&reopened_first));
+
+    // Moves, a delete and another add: still 256 + position, the same masters and layouts.
+    rig.run("slide.move", json!({"from": 1, "to": 4}));
+    rig.run("slide.delete", json!({"index": 0}));
+    rig.run("slide.go", json!({"index": 2}));
+    rig.run("slide.new", json!({"layout": "blank"}));
+    let third = rig.saved();
+    let (_, layouts3) = checked_part_ids(&third, 5);
+    assert_eq!(layouts3, layouts, "master and layout ids do not move");
+    assert_eq!(finger(&reopened(&third)), finger(&rig.deck()), "the slides are in the editor's order");
+}
