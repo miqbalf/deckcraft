@@ -147,3 +147,43 @@ fn the_seed_refuses_a_shape_id_on_two_slides() {
         }
     }
 }
+
+/// The file id of each text's shape in the saved `bytes`.
+fn file_ids(bytes: &[u8]) -> HashMap<String, u32> {
+    let plain = deckcraft_engine::cmd::file::open_presentation("Deck.pptx", bytes).expect("open");
+    all_unique(&plain).expect("deck-wide ids");
+    let mut out = HashMap::new();
+    for s in &plain.slides {
+        deckcraft_model::walk(&s.shapes, &mut |sh, _| {
+            if let Some(t) = &sh.text {
+                out.insert(t.text(), sh.id.0);
+            }
+        });
+    }
+    out
+}
+
+/// Two editors add shapes at once, before and after a save: the room keeps every shape's
+/// live-minted key, and the file id a save gave a live-added shape stays its id in the next save,
+/// whichever peer (id space) adds later and on whichever slide.
+#[test]
+fn concurrent_adds_keep_earlier_file_ids_across_saves() {
+    for seed in [1u64, 2, 3, 7] {
+        let mut room = Room::new(shared_id_bytes(), 2, seed);
+        room.settle();
+        add_on(&mut room, 1, 3, "p1 on 3");
+        add_on(&mut room, 0, 2, "p0 on 2");
+        room.settle();
+        let first = file_ids(&saved(&room));
+        add_on(&mut room, 0, 0, "p0 on 0");
+        add_on(&mut room, 1, 1, "p1 on 1");
+        add_on(&mut room, 0, 2, "p0 on 2 again");
+        room.settle();
+        room.assert_converged();
+        let second = file_ids(&saved(&room));
+        for t in ["p1 on 3", "p0 on 2"] {
+            assert_eq!(second[t], first[t], "seed {seed}: {t} keeps its file id: {first:?} then {second:?}");
+        }
+        assert_eq!(saved(&room), saved(&room), "seed {seed}: the same room writes the same file");
+    }
+}

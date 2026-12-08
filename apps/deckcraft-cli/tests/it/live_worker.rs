@@ -498,3 +498,62 @@ fn noisy_png(w: u32, h: u32) -> Vec<u8> {
     chunk(b"IEND", &[]);
     out
 }
+
+/// Each named shape of `p` with its slide index and id.
+fn named_ids(p: &Presentation) -> std::collections::BTreeMap<String, (usize, u32)> {
+    let mut out = std::collections::BTreeMap::new();
+    for (i, s) in p.slides.iter().enumerate() {
+        deckcraft_model::walk(&s.shapes, &mut |sh, _| {
+            out.insert(sh.name.clone(), (i, sh.id.0));
+        });
+    }
+    out
+}
+
+/// A box named `name` on slide `slide`, added by the editor (a live-minted id).
+fn add_named(rig: &mut Rig, slide: usize, name: &str) -> ShapeId {
+    rig.run("slide.go", json!({"index": slide}));
+    let id = id_of(&rig.run("shape.insert", json!({"preset": "rect", "rect": [400.0, 300.0, 120.0, 60.0], "text": name})));
+    rig.run("shape.rename", json!({"id": id.0, "name": name}));
+    assert!(id.0 >= LIVE_ID_BASE, "{name} is minted live");
+    id
+}
+
+/// The room keys a live-added shape by its live-minted id for as long as the room lives (every
+/// editor holds that key), so the file's id for it is the worker's to give, and it must be the
+/// same in every save of the room: adds, deletes and slide moves elsewhere, or a worker that
+/// restarted on the room, must not move it (udinpc 2026-12-09: a restart showed the room's ids,
+/// and each save could renumber the file's).
+#[test]
+fn live_added_shapes_keep_their_file_ids_in_every_save_of_the_room() {
+    let bytes = deck_bytes(basic);
+    let mut rig = Rig::new(&bytes);
+    add_named(&mut rig, 1, "gone");
+    add_named(&mut rig, 1, "late1");
+    add_named(&mut rig, 2, "late2");
+    add_named(&mut rig, 2, "late3");
+    let first = named_ids(&reopened(&rig.saved()));
+    for name in ["gone", "late1", "late2", "late3"] {
+        assert!(first[name].1 < LIVE_ID_BASE, "{name} has a file id: {first:?}");
+    }
+
+    // Edits before them in deck order: an add on the first slide, a delete, a slide move.
+    add_named(&mut rig, 0, "early");
+    let gone = rig.id("gone");
+    rig.run("edit.delete", json!({"ids": [gone.0]}));
+    rig.run("slide.move", json!({"from": 2, "to": 0}));
+    let saved = reopened(&rig.saved());
+    let second = named_ids(&saved);
+    assert_eq!(finger(&saved), finger(&rig.deck()), "the file is the editor's deck");
+    for name in ["late1", "late2", "late3"] {
+        assert_eq!(second[name].1, first[name].1, "{name} keeps its file id: {first:?} then {second:?}");
+    }
+
+    // The worker restarts on the same room (its history, not a new seed): the same ids again.
+    let hub = rig.relay.connect_with_caps(SERVICE_UID, "Document service", true, &[]);
+    rig.doc = DeckService.open(hub, ROOM, NAME, &bytes).expect("the restarted service opens the room");
+    rig.settle();
+    let third = named_ids(&reopened(&rig.saved()));
+    assert_eq!(third, second, "a restarted worker writes the same ids");
+    assert!(rig.id("late1").0 >= LIVE_ID_BASE, "the room still keys late1 by its live-minted id");
+}
