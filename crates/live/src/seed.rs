@@ -37,18 +37,29 @@ impl DeckSeed {
 /// connector ends, animation targets and triggers, and comments follow it. A pure function of the
 /// deck, so every peer and the worker, importing the same bytes, reach the same ids (D1).
 ///
+/// A shape with a live-minted id (at or above [`LIVE_ID_BASE`]) gets a fresh id too. The seed
+/// never meets one (the `.pptx` reader reassigns file ids that high), but the document service
+/// runs this on the deck it rebuilt from a room before writing it: the `.pptx` writer would
+/// otherwise give such a shape its slide's highest id plus one, which a later slide often
+/// already holds, so every next live session would move ids again.
+///
 /// Returns false when the id space ran out (nothing usable to seed).
 #[must_use]
 pub fn unique_shape_ids(p: &mut Presentation) -> bool {
-    let mut top = p.next_id;
+    // Live-minted ids are not counted: fresh ids stay below the live range.
+    let mut top = if p.next_id < LIVE_ID_BASE { p.next_id } else { 0 };
     for s in &p.slides {
-        walk(&s.shapes, &mut |sh, _| top = top.max(sh.id.0));
+        walk(&s.shapes, &mut |sh, _| {
+            if sh.id.0 < LIVE_ID_BASE {
+                top = top.max(sh.id.0);
+            }
+        });
     }
     let mut next = top;
     let mut seen: HashSet<ShapeId> = HashSet::new();
     for slide in &mut p.slides {
         let mut clash = false;
-        walk(&slide.shapes, &mut |sh, _| clash |= seen.contains(&sh.id));
+        walk(&slide.shapes, &mut |sh, _| clash |= moves(&seen, sh.id));
         if clash {
             let s = Arc::make_mut(slide);
             let mut map = HashMap::new();
@@ -65,13 +76,18 @@ pub fn unique_shape_ids(p: &mut Presentation) -> bool {
     true
 }
 
-/// A fresh id for each shape of `shapes` whose id is in `seen`, recorded in `map`.
+/// Whether a shape gives up `id`: an earlier slide holds it, or a live peer minted it.
+fn moves(seen: &HashSet<ShapeId>, id: ShapeId) -> bool {
+    seen.contains(&id) || id.0 >= LIVE_ID_BASE
+}
+
+/// A fresh id for each shape of `shapes` that [`moves`], recorded in `map`.
 fn reid_clashes(shapes: &mut [Shape], seen: &HashSet<ShapeId>, map: &mut HashMap<ShapeId, ShapeId>, next: &mut u32, depth: usize) -> bool {
     if depth > 64 {
         return true;
     }
     for sh in shapes {
-        if seen.contains(&sh.id) {
+        if moves(seen, sh.id) {
             // Like `Presentation::alloc_id` without a block: never into the live range.
             let Some(id) = (*next).max(1).checked_add(1).filter(|n| *n < LIVE_ID_BASE) else { return false };
             *next = id;

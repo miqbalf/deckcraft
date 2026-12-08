@@ -76,10 +76,12 @@ fn concurrent_adds_on_renumbered_slides_converge() {
     }
 }
 
-/// What the document service writes for `room`: the replica over the base, as `.pptx`.
+/// What the document service writes for `room` (`live_worker::save`): the replica over the
+/// base, live-minted ids given deck-wide ones, as `.pptx`.
 fn saved(room: &Room) -> Vec<u8> {
     let p = &room.peers[0];
-    let deck = deck_from_doc(p.live.base(), p.live.replica().expect("replica"));
+    let mut deck = deck_from_doc(p.live.base(), p.live.replica().expect("replica"));
+    assert!(deckcraft_live::seed::unique_shape_ids(&mut deck));
     deckcraft_engine::cmd::file::save_bytes(&deck, "pptx").expect("save")
 }
 

@@ -806,6 +806,12 @@ impl Replica for DeckDoc {
     /// followed by its shapes (group children flattened, depth first), every entry's keys sorted
     /// and written one call per key. `pos` and each sibling list's `z` come from `seed_keys`.
     fn seeded(seed: &DeckSeed) -> Result<DeckDoc, LiveError> {
+        // The roots are keyed by id across the deck: an id seeded twice would overwrite the
+        // earlier entry and rebuild that slide short. `DeckLive::start` renumbers a file's
+        // per-slide ids first ([`crate::seed::unique_shape_ids`]); anything else is refused.
+        if !ids_unique(&seed.deck) {
+            return Err(LiveError::Exists);
+        }
         let doc = YReplica::seed_doc();
         let roots = Roots::of(&doc);
         {
@@ -881,6 +887,18 @@ impl Replica for DeckDoc {
     fn needs_resync(&self) -> bool {
         self.y.needs_resync()
     }
+}
+
+/// Whether every slide id and every shape id of `p` (group children included) is used once.
+fn ids_unique(p: &Presentation) -> bool {
+    let mut slides = std::collections::HashSet::new();
+    let mut shapes = std::collections::HashSet::new();
+    let mut ok = true;
+    for s in &p.slides {
+        ok &= slides.insert(s.id);
+        deckcraft_model::walk(&s.shapes, &mut |sh, _| ok &= shapes.insert(sh.id));
+    }
+    ok
 }
 
 /// One local transaction on a [`DeckDoc`]. A write naming an entry the document does not hold
