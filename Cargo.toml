@@ -44,9 +44,9 @@ deckcraft-live = { path = "crates/live" }
 # (as for GridCraft and WordCraft). All three come from one collab-craft revision
 # (miqbalf/collab-craft main 205fb6d, as WordCraft 0.18.3: the C9 line with exclusive steps, the
 # step capability and reasons, multipart staging behind its flag, and the worker's step cap).
-craft-collab = { git = "https://github.com/miqbalf/collab-craft", rev = "205fb6d33806f75263a7ca07e42df011fb19901d", version = "=0.1.0" }
-craft-live = { git = "https://github.com/miqbalf/collab-craft", rev = "205fb6d33806f75263a7ca07e42df011fb19901d", version = "=0.1.0" }
-craft-live-worker = { git = "https://github.com/miqbalf/collab-craft", rev = "205fb6d33806f75263a7ca07e42df011fb19901d", version = "=0.1.0" }
+craft-collab = { git = "https://github.com/miqbalf/collab-craft", rev = "f1ab24e2a407509f4d88f96413c059416d7bfa4d", version = "=0.1.0" }
+craft-live = { git = "https://github.com/miqbalf/collab-craft", rev = "f1ab24e2a407509f4d88f96413c059416d7bfa4d", version = "=0.1.0" }
+craft-live-worker = { git = "https://github.com/miqbalf/collab-craft", rev = "f1ab24e2a407509f4d88f96413c059416d7bfa4d", version = "=0.1.0" }
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }
