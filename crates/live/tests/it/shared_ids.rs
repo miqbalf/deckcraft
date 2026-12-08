@@ -25,7 +25,7 @@ fn boxed(id: u32, text: &str, x: f64) -> Shape {
 
 /// `SLIDES` slides, each holding shapes 2 and 3 (text "s<i> a", "s<i> b"), a connector 4 glued
 /// to them, an animation on 3 triggered by 2 and a comment on 2: the same ids on every slide.
-fn shared_id_bytes() -> Vec<u8> {
+pub fn shared_id_bytes() -> Vec<u8> {
     let mut p = defaults::new_presentation(None);
     let layout = defaults::layout_of_kind(&p, deckcraft_model::LayoutType::Blank).unwrap_or_default();
     p.slides.clear();
