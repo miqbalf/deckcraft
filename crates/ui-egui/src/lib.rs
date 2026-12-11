@@ -90,8 +90,8 @@ pub use panels::selpane;
 pub use panels::thumbs;
 pub use ribbon::qat;
 pub use services::{
-    DownloadFn, HostAnswer, HostSaveFn, HostSaves, HostShareFn, HostShares, Inbox, InboxEvent, InboxFile, OpenAsyncFn, PickFn, ReadFn, SaveCopyFn,
-    Services, ShareRouteFn, WriteFn,
+    DownloadCopyFn, DownloadFn, HostAnswer, HostSaveFn, HostSaves, HostShareFn, HostShares, Inbox, InboxEvent, InboxFile, OpenAsyncFn, PickFn,
+    ReadFn, SaveCopyFn, Services, ShareRouteFn, WriteFn,
 };
 use state::{FilePlace, FilePurpose, ImeDescriptorKey, ImeDestination, ImeTerminalStamp};
 pub use state::{RECENT_MAX, UiState, ViewMode, ZOOM_RANGE};

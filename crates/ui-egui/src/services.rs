@@ -11,6 +11,10 @@ pub type OpenAsyncFn = Box<dyn FnMut(&str, u64)>;
 
 pub type DownloadFn = Box<dyn FnMut(&str, &[u8])>;
 
+/// [`Services::download_copy`]: `(file name, bytes)`. An error means the browser did not take the
+/// download, and says why.
+pub type DownloadCopyFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
+
 /// [`Services::host_save`]: `(file name, bytes, save_as, id)`. An error means the page didn't get
 /// the file, and the save failed. `id` is set when the page stores saves and answers each one
 /// ([`HostSaves::confirms`]): it names the save its `saved` or `save-failed` answers.
@@ -197,8 +201,9 @@ pub struct Services {
     /// copy the page answers is kept until its `saved` arrives; on `save-failed` it waits again.
     pub save_copy: Option<SaveCopyFn>,
     /// A browser download that does not go through the page: where a copy goes once the page
-    /// could not store one.
-    pub download_copy: Option<DownloadFn>,
+    /// could not store one, and File › Info / Save As / Export › Download when a page keeps the
+    /// files (the person's own copy, past the page).
+    pub download_copy: Option<DownloadCopyFn>,
     /// Desktop: where Share goes for the active presentation's file ([`ShareRouteFn`]). Without
     /// it (the web build, tests) a file on this computer is not connected to Nextcloud.
     pub share_route: Option<ShareRouteFn>,

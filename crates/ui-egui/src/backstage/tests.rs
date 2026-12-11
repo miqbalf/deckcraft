@@ -859,3 +859,204 @@ fn about_appearance_stays_on_the_page_at_minimum_width() {
     let r = h.query_all_by_role_and_label(Role::ComboBox, "Appearance").next().expect("Appearance selector").rect();
     assert!(r.right() <= 900.0, "Appearance selector ends at {}, inside the window", r.right());
 }
+
+// ---------------------------------------------------------------- Download when hosted (DL1)
+
+type Got = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
+
+/// What a page that keeps the files was handed: its saves (`host_save`), its copies (`download`,
+/// Export and Print), and what went past it to the browser's own downloads (`download_copy`).
+#[derive(Default)]
+struct Handed {
+    saves: Got,
+    page: Got,
+    browser: Got,
+}
+
+/// The web app framed by a page that keeps the files (`?host=parent`), as the web build connects
+/// it. `refuse` makes the browser download fail with that error.
+fn hosted(refuse: Option<&'static str>) -> (Services, Handed) {
+    let handed = Handed::default();
+    let (saves, page, browser) = (handed.saves.clone(), handed.page.clone(), handed.browser.clone());
+    let services = Services {
+        host_save: Some(Box::new(move |name: &str, b: &[u8], _: bool, _: Option<&str>| {
+            saves.borrow_mut().push((name.to_owned(), b.to_vec()));
+            Ok(())
+        })),
+        download: Some(Box::new(move |name: &str, b: &[u8]| page.borrow_mut().push((name.to_owned(), b.to_vec())))),
+        download_copy: Some(Box::new(move |name: &str, b: &[u8]| {
+            if let Some(e) = refuse {
+                return Err(e.to_owned());
+            }
+            browser.borrow_mut().push((name.to_owned(), b.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    (services, handed)
+}
+
+/// The hosted window with `name` open (sent by the page) and one unsaved change on top.
+fn hosted_with(name: &str, services: Services) -> SlideApp {
+    let mut app = SlideApp::new(Session::new(), services);
+    app.start_for_host().unwrap();
+    let fmt = deckcraft_engine::cmd::file::format_for_path(name);
+    let bytes = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, fmt).unwrap();
+    app.open_from_host(Some(name), &bytes);
+    app.run("slide.new", json!({})).unwrap();
+    app
+}
+
+/// The presentation's file, dirty flag and revision: a download changes none of them.
+fn file_state(app: &SlideApp) -> (Option<String>, bool, u64) {
+    let d = app.session.active().unwrap();
+    (d.path.clone(), d.is_dirty(), d.revision)
+}
+
+/// A button called `label` on the page (not in the side menu)?
+fn on_page(h: &Harness<'_, SlideApp>, label: &str) -> bool {
+    h.query_all_by_label(label).any(|n| !in_nav(n.rect()))
+}
+
+/// Framed by a page that keeps the files, File › Info's Download hands the open presentation, as
+/// it is now (with its unsaved change), to the browser's downloads in its own format and under
+/// its own name. The page's file is not touched, and the presentation's file, dirty flag and
+/// revision stay as they were.
+#[test]
+fn hosted_info_downloads_the_open_presentation_as_it_is() {
+    for name in ["deck.pptx", "talk.deckcraft"] {
+        let (services, handed) = hosted(None);
+        let app = hosted_with(name, services);
+        let before = file_state(&app);
+        assert!(before.1, "the slide added is unsaved");
+        let mut h = harness(app);
+        h.state_mut().run("app.backstage", json!({"page": "info"})).unwrap();
+        h.run_steps(3);
+        click_on_page(&h, "Download");
+        h.run_steps(3);
+        let got = handed.browser.borrow().clone();
+        assert_eq!(got.len(), 1, "{name}: one download");
+        assert_eq!(got[0].0, name, "named after its own file");
+        let doc = deckcraft_engine::cmd::file::open_presentation(name, &got[0].1).unwrap();
+        assert_eq!(doc.slides.len(), h.state().session.active().unwrap().doc.slides.len(), "{name}: the unsaved slide is in it");
+        assert!(handed.saves.borrow().is_empty() && handed.page.borrow().is_empty(), "{name}: the page got nothing");
+        assert_eq!(file_state(h.state()), before, "{name}: a download is not a save");
+    }
+}
+
+/// A new presentation the page never sent downloads as PowerPoint, named after its title.
+#[test]
+fn hosted_info_downloads_a_new_presentation_as_pptx() {
+    let (services, handed) = hosted(None);
+    let mut h = harness(SlideApp::new(Session::with_new(), services));
+    let title = h.state().session.active().unwrap().title();
+    h.state_mut().run("app.backstage", json!({"page": "info"})).unwrap();
+    h.run_steps(3);
+    click_on_page(&h, "Download");
+    h.run_steps(3);
+    let got = handed.browser.borrow().clone();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, format!("{title}.pptx"));
+    assert!(got[0].1.starts_with(b"PK"), "a .pptx is a zip");
+    assert_eq!(h.state().session.active().unwrap().path, None, "still not saved anywhere");
+}
+
+/// Framed by a page that keeps the files, Save As offers Save (to the page) and Download, and
+/// Export offers Download beside its own button: each downloads the chosen type to the browser
+/// and leaves the presentation's file alone.
+#[test]
+fn hosted_save_as_and_export_offer_download() {
+    let (services, handed) = hosted(None);
+    let app = hosted_with("deck.pptx", services);
+    let before = file_state(&app);
+    let title = app.session.active().unwrap().title();
+    let mut h = harness(app);
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    assert!(on_page(&h, "Save"), "Save still saves to the page");
+    click_on_page(&h, "Download");
+    h.run_steps(3);
+    // Export › Create PDF Document, then Change File Type › Outline.
+    h.state_mut().run("app.backstage", json!({"page": "export"})).unwrap();
+    h.run_steps(3);
+    click_on_page(&h, "Download");
+    h.run_steps(3);
+    click_on_page(&h, "Change File Type");
+    h.run_steps(3);
+    click_on_page(&h, "Outline (*.txt)");
+    h.run_steps(2);
+    click_on_page(&h, "Download");
+    h.run_steps(3);
+    let got = handed.browser.borrow().clone();
+    let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, [format!("{title}.pptx"), format!("{title}.pdf"), format!("{title}.txt")]);
+    assert!(got[0].1.starts_with(b"PK") && got[1].1.starts_with(b"%PDF") && !got[2].1.is_empty());
+    assert!(handed.saves.borrow().is_empty() && handed.page.borrow().is_empty(), "the page got nothing");
+    assert_eq!(file_state(h.state()), before, "downloads are copies");
+}
+
+/// A download the browser refused says why where the person is (a toast over the File tab, and
+/// the status bar), not only in the log; the presentation stays as it was.
+#[test]
+fn hosted_download_failure_is_shown() {
+    let (services, handed) = hosted(Some("the browser blocked it"));
+    let app = hosted_with("deck.pptx", services);
+    let before = file_state(&app);
+    let mut h = harness(app);
+    h.state_mut().run("app.backstage", json!({"page": "info"})).unwrap();
+    h.run_steps(3);
+    click_on_page(&h, "Download");
+    h.run_steps(3);
+    let toast = h.state().toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    assert!(toast.contains("deck.pptx") && toast.contains("the browser blocked it"), "toast: {toast}");
+    assert_eq!(h.state_mut().fresh_status(), Some(toast));
+    assert!(handed.browser.borrow().is_empty() && handed.saves.borrow().is_empty());
+    assert_eq!(file_state(h.state()), before);
+}
+
+/// The plain web app (no page that keeps the files) is as it was: Save As's one button downloads
+/// through `download`, and Info and Export have no extra Download.
+#[test]
+fn plain_web_keeps_its_one_download() {
+    let (page, browser): (Got, Got) = Default::default();
+    let (p, b) = (page.clone(), browser.clone());
+    let services = Services {
+        download: Some(Box::new(move |name: &str, bytes: &[u8]| p.borrow_mut().push((name.to_owned(), bytes.to_vec())))),
+        download_copy: Some(Box::new(move |name: &str, bytes: &[u8]| {
+            b.borrow_mut().push((name.to_owned(), bytes.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut h = harness(SlideApp::new(Session::with_new(), services));
+    let title = h.state().session.active().unwrap().title();
+    h.state_mut().run("app.backstage", json!({"page": "info"})).unwrap();
+    h.run_steps(3);
+    assert!(!on_page(&h, "Download"), "no Download on Info");
+    h.state_mut().run("app.backstage", json!({"page": "export"})).unwrap();
+    h.run_steps(3);
+    assert!(!on_page(&h, "Download"), "no Download on Export");
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    assert!(!on_page(&h, "Save"));
+    assert_eq!(h.query_all_by_label("Download").filter(|n| !in_nav(n.rect())).count(), 1, "one Download");
+    click_on_page(&h, "Download");
+    h.run_steps(3);
+    assert_eq!(page.borrow().iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(), [format!("{title}.pptx")]);
+    assert!(browser.borrow().is_empty());
+}
+
+/// The desktop app (a Save dialog) has no Download anywhere, also when a host left `download_copy`.
+#[test]
+fn desktop_has_no_download_button() {
+    let dir = temp_dir("no-download");
+    let (mut services, _) = saving_into(&dir);
+    services.download_copy = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let mut h = harness(SlideApp::new(Session::with_new(), services));
+    for page in ["info", "saveAs", "export"] {
+        h.state_mut().run("app.backstage", json!({"page": page})).unwrap();
+        h.run_steps(3);
+        assert!(!on_page(&h, "Download"), "{page}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -234,12 +234,11 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
                 log::error!("download of {name} failed: {e}");
             }
         })),
-        // The unmerged copy after the page failed to save it: always a browser download, also
-        // when the page takes the other saves.
+        // The unmerged copy after the page failed to save it, and File › Download when a page
+        // keeps the files: always a browser download, also when the page takes the other saves.
+        // A failure goes back to the app, which shows it.
         download_copy: Some(Box::new(|name: &str, bytes: &[u8]| {
-            if let Err(e) = download(name, bytes) {
-                log::error!("download of {name} failed: {e}");
-            }
+            download(name, bytes).inspect_err(|e| log::error!("download of {name} failed: {e}"))
         })),
         inbox: Some(inbox),
         ..Default::default()

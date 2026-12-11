@@ -321,6 +321,7 @@ icons! {
     Recent => "recent",
     NewFile => "new-file",
     OpenFolder => "open-folder",
+    Download => "download",
     // Status bar (small, monochrome)
     NotesSmall => "notes-small",
     CommentsSmall => "comments-small",

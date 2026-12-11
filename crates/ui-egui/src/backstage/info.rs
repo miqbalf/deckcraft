@@ -78,6 +78,18 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage) {
             if task(ui, Icon::ResetSlide, "Revert", "Manage Presentation", detail, can_revert) {
                 let _ = app.run("file.revert", json!({}));
             }
+            if hosted_download(app)
+                && task(
+                    ui,
+                    Icon::Download,
+                    "Download",
+                    "Download a Copy",
+                    "Download the presentation as it is now to this device, in its own format. The file kept online is not changed.",
+                    true,
+                )
+            {
+                app.download_presentation();
+            }
         });
         ui.add_space(30.0);
         ui.vertical(|ui| {
@@ -137,6 +149,14 @@ pub(super) fn commit_props(app: &mut SlideApp, bs: &Backstage) {
     }
 }
 
+/// Framed by a page that keeps the files (`host_save`) with a browser download of its own
+/// (`download_copy`): Info, Save As and Export offer Download, a copy that goes past the page
+/// to this device. Plain web downloads anyway; the desktop has its Save dialog.
+pub(super) fn hosted_download(app: &SlideApp) -> bool {
+    let s = &app.services;
+    s.pick_save.is_none() && s.host_save.is_some() && s.download_copy.is_some()
+}
+
 /// `1234567` → `1.2 MB`.
 pub fn format_bytes(b: u64) -> String {
     match b {
@@ -148,6 +168,8 @@ pub fn format_bytes(b: u64) -> String {
 
 /// Save As: the file type, then the system Save dialog (desktop) or a download (web). A
 /// presentation saved as .pptx or .deckcraft takes the new file; the other types are copies.
+/// Framed by a page that keeps the files, Save goes to the page and Download beside it is a copy
+/// for this device ([`SlideApp::download_as`]).
 pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
     let t = Tokens::get(ui.ctx());
     let (title, path) = app.session.active().map(|d| (d.title(), d.path.clone())).unwrap_or_default();
@@ -198,6 +220,14 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, out: 
             if done {
                 out.close = true;
             }
+        }
+        if hosted_download(app)
+            && ui
+                .add(egui::Button::new("Download").min_size(vec2(84.0, 26.0)))
+                .on_hover_text("Download a copy to this device; the file kept online is not changed")
+                .clicked()
+        {
+            app.download_as(bs.file_type, json!({}));
         }
     });
     ui.add_space(8.0);

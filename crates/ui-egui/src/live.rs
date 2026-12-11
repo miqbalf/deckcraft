@@ -830,8 +830,14 @@ impl SlideApp {
         if self.page_refused_copy
             && let Some(download) = self.services.download_copy.as_mut()
         {
-            download(name, bytes);
-            return true;
+            // A download the browser refused keeps the copy waiting; the strip offers it again.
+            return match download(name, bytes) {
+                Ok(()) => true,
+                Err(e) => {
+                    self.set_status(e);
+                    false
+                }
+            };
         }
         if let Some(download) = self.services.download.as_mut() {
             download(name, bytes);

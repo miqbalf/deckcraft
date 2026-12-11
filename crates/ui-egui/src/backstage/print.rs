@@ -1,5 +1,5 @@
 use super::files::{place_row, square_button};
-use super::info::SAVE_TYPES;
+use super::info::{SAVE_TYPES, hosted_download};
 use super::{
     Align2, Backstage, Color32, CornerRadius, ExportTask, Icon, PrintScope, Rect, RichText, Sense, SlideApp, Stroke, StrokeKind, Tokens, Ui, Value,
     bullets, dim, heading, icon_button, json, pos2, theme, vec2,
@@ -314,9 +314,8 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage) {
                     );
                     ui.checkbox(&mut bs.pdf_hidden, "Include hidden slides");
                     ui.add_space(10.0);
-                    if square_button(ui, Icon::File, "Create PDF", true).clicked() {
-                        app.export_as("pdf", json!({"includeHidden": bs.pdf_hidden}));
-                    }
+                    let extra = json!({"includeHidden": bs.pdf_hidden});
+                    export_buttons(app, ui, Icon::File, "Create PDF", "pdf", &extra);
                 }
                 ExportTask::Handouts => {
                     ui.label(RichText::new("Create Handouts").font(theme::font(16.0)).color(t.text));
@@ -333,9 +332,8 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage) {
                         });
                     combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Slides per page"));
                     ui.add_space(10.0);
-                    if square_button(ui, Icon::Notes, "Create Handouts", true).clicked() {
-                        app.export_as("pdf", json!({"layout": "handouts", "perPage": bs.handouts_per_page}));
-                    }
+                    let extra = json!({"layout": "handouts", "perPage": bs.handouts_per_page});
+                    export_buttons(app, ui, Icon::Notes, "Create Handouts", "pdf", &extra);
                 }
                 ExportTask::FileType => {
                     ui.label(RichText::new("Change File Type").font(theme::font(16.0)).color(t.text));
@@ -363,12 +361,26 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage) {
                             .on_hover_text("Leave the slide background out: only what is on the slide is drawn");
                         ui.add_space(8.0);
                     }
-                    if square_button(ui, Icon::SaveAs, "Save As", true).clicked() {
-                        let extra = if png && bs.png_transparent { json!({"transparentBackground": true}) } else { json!({}) };
-                        app.export_as(bs.file_type, extra);
-                    }
+                    let extra = if png && bs.png_transparent { json!({"transparentBackground": true}) } else { json!({}) };
+                    export_buttons(app, ui, Icon::SaveAs, "Save As", bs.file_type, &extra);
                 }
             }
         });
+    });
+}
+
+/// An Export task's button (`label`, exporting `fmt` with `extra`), and beside it Download when a
+/// page keeps the files: the export goes to the page, the download past it to this device.
+fn export_buttons(app: &mut SlideApp, ui: &mut Ui, icon: Icon, label: &str, fmt: &str, extra: &Value) {
+    ui.horizontal(|ui| {
+        if square_button(ui, icon, label, true).clicked() {
+            app.export_as(fmt, extra.clone());
+        }
+        if hosted_download(app) {
+            ui.add_space(8.0);
+            if square_button(ui, Icon::Download, "Download", true).clicked() {
+                app.download_as(fmt, extra.clone());
+            }
+        }
     });
 }

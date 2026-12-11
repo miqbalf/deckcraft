@@ -190,23 +190,10 @@ impl SlideApp {
     /// on the web. `extra` adds `file.export` params (the PDF's layout, slides…). The
     /// presentation keeps its own file. Returns whether a file was written or handed over.
     pub fn export_as(&mut self, fmt: &str, extra: Value) -> bool {
-        let Some(slide) = self.session.active().map(|d| d.selection.slide) else { return false };
-        let (ext, format, all) = match fmt {
-            "pdf" => ("pdf", "pdf", false),
-            "png" => ("png", "png", false),
-            "pngAll" => ("png", "png", true),
-            "jpeg" | "jpg" => ("jpg", "jpeg", false),
-            "jpegAll" => ("jpg", "jpeg", true),
-            "pptx" => ("pptx", "pptx", false),
-            "outline" | "txt" => ("txt", "outline", false),
-            "rtf" => ("rtf", "rtf", false),
-            "deckcraft" => ("deckcraft", "deckcraft", false),
-            "gif" => ("gif", "gif", false),
-            other => {
-                self.set_status(format!("DeckCraft can't export “{other}”"));
-                return false;
-            }
-        };
+        if self.session.active().is_none() {
+            return false;
+        }
+        let Some((ext, format, all)) = self.export_format(fmt) else { return false };
         let suggested = self.suggested_name(ext);
         if let Some(pick) = self.services.pick_save.as_mut() {
             let Some(path) = pick(&suggested) else { return false };
@@ -222,23 +209,105 @@ impl SlideApp {
                 Err(_) => false,
             };
         }
-        let Some(doc) = self.session.active().map(|d| d.doc.clone()) else { return false };
-        let bytes = match format {
-            "png" | "jpeg" => {
-                // Every slide for "all slides", one download each, named like the desktop export (#64).
-                let name = self.session.active().map(|d| d.title()).unwrap_or_else(|| "Presentation".into());
+        match self.export_files(ext, format, all, &extra) {
+            // Every slide for "all slides", one download each, named like the desktop export (#64).
+            Some(Ok(files)) => {
                 let mut any = false;
-                let transparent = extra.get("transparentBackground").and_then(Value::as_bool).unwrap_or(false);
-                for (file, bytes) in web_image_files(&doc, slide, all, &name, ext, transparent) {
+                for (file, bytes) in files {
                     any = self.download(&file, Ok(bytes)) || any;
                 }
-                return any;
+                any
             }
-            "pdf" => deckcraft_engine::cmd::file::pdf_bytes(&doc, &extra),
-            "gif" => deckcraft_engine::cmd::file::gif_bytes(&doc, &extra),
-            other => deckcraft_engine::cmd::file::save_bytes(&doc, other),
+            Some(Err(e)) => self.download(&suggested, Err(e)),
+            None => false,
+        }
+    }
+
+    /// `fmt` (an [`Self::export_as`] id) → (extension, `file.export` format, every slide); an
+    /// unknown one is refused in the status bar.
+    fn export_format(&mut self, fmt: &str) -> Option<(&'static str, &'static str, bool)> {
+        Some(match fmt {
+            "pdf" => ("pdf", "pdf", false),
+            "png" => ("png", "png", false),
+            "pngAll" => ("png", "png", true),
+            "jpeg" | "jpg" => ("jpg", "jpeg", false),
+            "jpegAll" => ("jpg", "jpeg", true),
+            "pptx" => ("pptx", "pptx", false),
+            "outline" | "txt" => ("txt", "outline", false),
+            "rtf" => ("rtf", "rtf", false),
+            "deckcraft" => ("deckcraft", "deckcraft", false),
+            "gif" => ("gif", "gif", false),
+            other => {
+                self.set_status(format!("DeckCraft can't export “{other}”"));
+                return None;
+            }
+        })
+    }
+
+    /// The files a browser gets for an export of the active presentation (named, with their
+    /// bytes): one, or a picture per slide. `None` when no presentation is open.
+    fn export_files(&self, ext: &str, format: &str, all: bool, extra: &Value) -> Option<deckcraft_engine::Result<Vec<(String, Vec<u8>)>>> {
+        let d = self.session.active()?;
+        let (doc, slide) = (&d.doc, d.selection.slide);
+        Some(match format {
+            "png" | "jpeg" => {
+                let transparent = extra.get("transparentBackground").and_then(Value::as_bool).unwrap_or(false);
+                Ok(web_image_files(doc, slide, all, &d.title(), ext, transparent))
+            }
+            "pdf" => deckcraft_engine::cmd::file::pdf_bytes(doc, extra).map(|b| vec![(self.suggested_name(ext), b)]),
+            "gif" => deckcraft_engine::cmd::file::gif_bytes(doc, extra).map(|b| vec![(self.suggested_name(ext), b)]),
+            other => deckcraft_engine::cmd::file::save_bytes(doc, other).map(|b| vec![(self.suggested_name(ext), b)]),
+        })
+    }
+
+    /// File › Save As / Export › Download, framed by a page that keeps the files: the active
+    /// presentation as `fmt` (an [`Self::export_as`] id, with its `extra` params) straight to the
+    /// browser's downloads ([`Services::download_copy`](crate::Services::download_copy)), past
+    /// the page. A copy: the presentation's file, dirty flag and revision stay as they are, and
+    /// the page's file is not touched. Returns whether the browser took every file.
+    pub fn download_as(&mut self, fmt: &str, extra: Value) -> bool {
+        let Some((ext, format, all)) = self.export_format(fmt) else { return false };
+        let name = self.suggested_name(ext);
+        let Some(files) = self.export_files(ext, format, all, &extra) else { return false };
+        self.download_copies(&name, files)
+    }
+
+    /// File › Info › Download, framed by a page that keeps the files: the active presentation as
+    /// it is now (unsaved and live edits included) in its own format, under its own name: a
+    /// `.deckcraft` file as `.deckcraft`, anything else (and a presentation with no file yet) as
+    /// `.pptx`. A copy, as [`Self::download_as`].
+    pub fn download_presentation(&mut self) -> bool {
+        let Some(d) = self.session.active() else { return false };
+        let own = d.path.as_deref().map(std::path::Path::new);
+        let ext = if own.and_then(|p| p.extension()).is_some_and(|e| e.eq_ignore_ascii_case("deckcraft")) { "deckcraft" } else { "pptx" };
+        let stem = own.and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| d.title());
+        let name = format!("{stem}.{ext}");
+        let bytes = deckcraft_engine::cmd::file::save_bytes(&d.doc, ext).map(|b| vec![(name.clone(), b)]);
+        self.download_copies(&name, bytes)
+    }
+
+    /// Hands `files` to the browser's own downloads. A failure (the presentation couldn't be
+    /// written, the browser refused) is said where the person is, a toast over the File tab and
+    /// the status bar, naming `name`.
+    fn download_copies(&mut self, name: &str, files: deckcraft_engine::Result<Vec<(String, Vec<u8>)>>) -> bool {
+        let result = match (files, self.services.download_copy.as_mut()) {
+            (Err(e), _) => Err(e.to_string()),
+            (Ok(_), None) => Err("this window can't download files".to_owned()),
+            (Ok(files), Some(dl)) => files.iter().try_for_each(|(file, bytes)| dl(file.as_str(), bytes.as_slice())).map(|()| files.len()),
         };
-        self.download(&suggested, bytes)
+        match result {
+            Ok(0) => false,
+            Ok(_) => {
+                self.set_status(format!("Downloaded {name}"));
+                true
+            }
+            Err(e) => {
+                let line = format!("Couldn't download {name}: {e}");
+                self.set_status(line.clone());
+                self.notify(line);
+                false
+            }
+        }
     }
 
     /// Hands `bytes` to the browser as a download (web); false (with the reason in the status
