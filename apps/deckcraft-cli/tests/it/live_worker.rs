@@ -4,7 +4,7 @@
 
 // The service is part of the binary; the tests compile the same file.
 #[path = "../../src/live_worker.rs"]
-mod service;
+pub(crate) mod service;
 
 use std::sync::Arc;
 

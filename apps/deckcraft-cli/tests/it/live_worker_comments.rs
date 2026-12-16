@@ -5,9 +5,8 @@
 //! test moves: after each change nobody saves, and the file Nextcloud holds must still get the
 //! change within the worker's quiet period plus a margin.
 
-#[path = "../../src/live_worker.rs"]
-#[allow(dead_code)]
-mod service;
+// The worker's document service, compiled once for the whole test binary by `live_worker.rs`.
+use crate::live_worker::service;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
