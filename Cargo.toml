@@ -46,9 +46,11 @@ deckcraft-live = { path = "crates/live" }
 # step capability and reasons, multipart staging behind its flag, and the worker's step cap).
 # Now miqbalf/collab-craft fix/live-media a3cf41b (f1ab24e plus: a dropped native hub still sends
 # what it was handed, so the worker's closed `saved` marker reaches the room; LM1 2026-12-14).
-craft-collab = { git = "https://github.com/miqbalf/collab-craft", rev = "a3cf41b3204d8da431fe4cc6011322764663b243", version = "=0.1.0" }
-craft-live = { git = "https://github.com/miqbalf/collab-craft", rev = "a3cf41b3204d8da431fe4cc6011322764663b243", version = "=0.1.0" }
-craft-live-worker = { git = "https://github.com/miqbalf/collab-craft", rev = "a3cf41b3204d8da431fe4cc6011322764663b243", version = "=0.1.0" }
+# Now miqbalf/collab-craft main fefbcd0 (a3cf41b plus fix/step-autosave c58e332: the worker saves
+# a step that changes only extras, such as a comment, without a manual save; MN1 2026-12-16).
+craft-collab = { git = "https://github.com/miqbalf/collab-craft", rev = "fefbcd05e089f10ea46b30d3749ba4d2f2d0a306", version = "=0.1.0" }
+craft-live = { git = "https://github.com/miqbalf/collab-craft", rev = "fefbcd05e089f10ea46b30d3749ba4d2f2d0a306", version = "=0.1.0" }
+craft-live-worker = { git = "https://github.com/miqbalf/collab-craft", rev = "fefbcd05e089f10ea46b30d3749ba4d2f2d0a306", version = "=0.1.0" }
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }
