@@ -134,7 +134,9 @@ fn person(v: &Value) -> Option<Person> {
     Some(Person {
         mention: mention(v)?,
         detail: v.get("detail").and_then(Value::as_str).map(clean).unwrap_or_default(),
-        access: v.get("access").and_then(Value::as_bool).unwrap_or(false),
+        // `null` (the caller may not share the file) or missing is unknown: no "can't open" hint; the server's
+        // `needShare` decides.
+        access: v.get("access").and_then(Value::as_bool).unwrap_or(true),
     })
 }
 
@@ -173,6 +175,21 @@ mod tests {
         assert!(people[0].access && !people[1].access);
         assert_eq!(people[1].mention.id, "bob@example.org");
         assert_eq!(parse(r#"{"type":"deckcraft:mention-search-result","id":"bad id","people":[]}"#), None);
+    }
+
+    #[test]
+    fn access_unknown_to_the_caller_shows_no_hint() {
+        // The page says null when the caller may not share the file: nobody knows, so no "can't open" hint.
+        let m = parse(
+            r#"{"type":"deckcraft:mention-search-result","id":"mention-search-9","people":[
+                {"kind":"user","id":"ada","label":"Ada","detail":"Nextcloud user","access":null},
+                {"kind":"user","id":"cy","label":"Cy","detail":"Nextcloud user"},
+                {"kind":"user","id":"bo","label":"Bo","detail":"Nextcloud user","access":false}]}"#,
+        );
+        let Some(MentionIn::Found { people, .. }) = m else { panic!("{m:?}") };
+        assert!(people[0].access, "null: unknown, no hint");
+        assert!(people[1].access, "missing: unknown, no hint");
+        assert!(!people[2].access, "false: known, the hint shows");
     }
 
     #[test]

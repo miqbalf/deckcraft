@@ -41,6 +41,7 @@ pub struct Person {
     pub mention: Mention,
     /// The address, or "Nextcloud user".
     pub detail: String,
+    /// False only when the page knows they cannot open this file now; unknown (`null` from the page) is true.
     pub access: bool,
 }
 
