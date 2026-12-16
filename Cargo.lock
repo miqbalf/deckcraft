@@ -1677,6 +1677,7 @@ dependencies = [
 name = "deckcraft-cli"
 version = "0.19.1"
 dependencies = [
+ "axum",
  "craft-collab",
  "craft-live",
  "craft-live-worker",
@@ -1686,6 +1687,8 @@ dependencies = [
  "deckcraft-model",
  "log",
  "serde_json",
+ "sha2 0.11.1",
+ "tokio",
  "zip 3.0.0",
 ]
 
