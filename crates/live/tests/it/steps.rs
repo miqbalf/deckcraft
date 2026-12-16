@@ -467,3 +467,26 @@ fn a_comment_with_mentions_is_a_step_that_carries_them() {
     let reply = &r.peers[0].doc().slides[0].comments[0].replies[0];
     assert!(deckcraft_model::is_comment_guid(&reply.id) && reply.mentions[0].id == "bob@example.org", "{reply:?}");
 }
+
+/// The relay's copy of a `deckcraft/4` room (collab-craft `Shadow`: typed roots, step content in
+/// `extras`) takes a room whose comment steps carry ids and mentions, whole and as the step's
+/// op: the new fields live inside the comments value's JSON text, which the relay does not read.
+#[test]
+fn the_relay_copy_of_a_revision_4_room_takes_comments_with_mentions() {
+    let mut r = Room::with_steps(basic(), 2, 9);
+    let mentions: Vec<serde_json::Value> =
+        (0..12).map(|i| json!({"kind": "email", "id": format!("p{i}@example.org"), "label": format!("p{i}@example.org")})).collect();
+    let text = (0..12).map(|i| format!("@p{i}@example.org")).collect::<Vec<_>>().join(" ");
+    r.peers[0].run("comment.add", json!({"text": text, "mentions": mentions})).expect("asked");
+    settle(&mut r);
+    converged(&r);
+    assert_eq!(r.peers[1].doc().slides[0].comments[0].mentions.len(), 12, "all twelve travel with the comment");
+    let state = craft_collab::Replica::state(r.peers[0].live.replica().expect("replica"));
+    for schema in ["deckcraft/4_d1mn1", deckcraft_live::schema().as_str()] {
+        let mut whole = craft_collab::shadow::Shadow::new(Some(schema));
+        assert_eq!(whole.admit_state(&state), Ok(()), "{schema}: the checkpoint");
+        assert!(whole.holds_step_content(), "{schema}: the comments are step content");
+        let mut op = craft_collab::shadow::Shadow::new(Some(schema));
+        assert_eq!(op.admit_op(&state, true), Ok(()), "{schema}: as a step's op");
+    }
+}

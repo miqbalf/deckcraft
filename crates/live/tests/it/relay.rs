@@ -521,14 +521,30 @@ async fn load_five_clients() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs relay"]
 async fn a_peer_on_the_old_schema_is_refused() {
+    a_peer_naming_another_schema_is_refused(&schema_for(SCHEMA_REV - 1)).await;
+}
+
+/// Comment ids and @mentions (MN1) keep schema revision 4 because the relay types `deckcraft/4`
+/// rooms only; a build without them is kept out by its live build id instead (prod `d1fix4`
+/// against `d1mn1`): the relay pins a room to the whole schema string, so a peer of the same
+/// revision but another build is refused too. A `d1fix4` peer would rewrite a slide's comments
+/// without their ids and mentions.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs relay"]
+async fn a_peer_of_another_live_build_is_refused() {
+    let other = if schema().ends_with("_d1fix4") { "d1other" } else { "d1fix4" };
+    a_peer_naming_another_schema_is_refused(&format!("{}{other}", deckcraft_live::schema::SCHEMA_PREFIX)).await;
+}
+
+async fn a_peer_naming_another_schema_is_refused(old: &str) {
     let (relay, secret, room, file) = setup();
     let mut cs = vec![Client::join(&relay, &secret, &room, "alice", &file).await];
     until(&mut cs, 20, "the D0 client Live", all_live).await;
     let first = find(&cs[0].deck(), "box0");
     assert!(cs[0].type_at_end(first, " new"), "the D0 client edits");
     pump_all(&mut cs);
-    let old = schema_for(SCHEMA_REV - 1);
-    assert!(old != schema(), "the old schema string differs");
+    let old = old.to_owned();
+    assert!(old != schema(), "the other schema string differs");
     let token = ticket(&secret, &room, "olduser", &format!("olduser-{}", now()));
     let refused = match NativeHub::connect_as(&relay, &token, None, Some(&old)).await {
         Err(_) => true,
