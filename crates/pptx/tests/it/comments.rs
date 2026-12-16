@@ -4,7 +4,7 @@
 use std::io::Read;
 use std::sync::Arc;
 
-use deckcraft_model::{Comment, Presentation, defaults};
+use deckcraft_model::{Comment, Mention, MentionKind, Presentation, defaults};
 
 fn deck() -> Presentation {
     let mut p = defaults::new_presentation(None);
@@ -238,10 +238,14 @@ fn modern_only_package_imports() {
 /// namespace-well-formed (issue #974, the modern comments part used `a:` without declaring it).
 #[test]
 fn every_written_xml_part_binds_its_prefixes() {
+    assert_prefixes_bound(&deckcraft_pptx::export(&deck()).expect("export"));
+    assert_prefixes_bound(&deckcraft_pptx::export(&mention_deck()).expect("export"));
+}
+
+fn assert_prefixes_bound(bytes: &[u8]) {
     use quick_xml::events::Event;
     use quick_xml::name::ResolveResult;
 
-    let bytes = deckcraft_pptx::export(&deck()).expect("export");
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("zip");
     let mut modern = 0;
     for i in 0..z.len() {
@@ -275,4 +279,105 @@ fn every_written_xml_part_binds_its_prefixes() {
         }
     }
     assert!(modern > 0, "the deck should write a modern comments part");
+}
+
+const THREAD_ID: &str = "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}";
+const REPLY_ID: &str = "{9A1C2B3D-1111-4222-8333-444455556666}";
+
+fn ada() -> Mention {
+    Mention::checked(MentionKind::User, "ada", "Ada Lovelace").expect("mention")
+}
+
+fn bob_mail() -> Mention {
+    Mention::checked(MentionKind::Email, "Bob@Example.org", "bob@example.org").expect("mention")
+}
+
+/// A thread that mentions a Nextcloud user and a reply that mentions an address.
+fn mention_deck() -> Presentation {
+    let mut p = deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.comments[0].id = THREAD_ID.into();
+    s.comments[0].text = "@Ada Lovelace please check".into();
+    s.comments[0].mentions = vec![ada()];
+    s.comments[0].replies[0].id = REPLY_ID.into();
+    s.comments[0].replies[0].text = "cc @bob@example.org".into();
+    s.comments[0].replies[0].mentions = vec![bob_mail()];
+    p
+}
+
+/// Mentions and comment ids survive a write and a read; the text keeps `@label`.
+#[test]
+fn mentions_and_comment_ids_round_trip() {
+    let bytes = deckcraft_pptx::export(&mention_deck()).expect("export");
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    let c = &q.slides[0].comments;
+    assert_eq!(c.len(), 2, "{c:?}");
+    assert_eq!(c[0].id, THREAD_ID);
+    assert_eq!(c[0].mentions, vec![ada()]);
+    assert!(c[0].text.contains("@Ada Lovelace"), "{}", c[0].text);
+    assert_eq!(c[0].replies[0].id, REPLY_ID);
+    assert_eq!(c[0].replies[0].mentions, vec![bob_mail()]);
+    assert!(c[0].replies[1].mentions.is_empty(), "a reply without mentions gets none");
+    assert!(c[1].mentions.is_empty());
+    // A thread without an id of its own still reads with the id the file gave it, so it can be
+    // linked to and mentioned from later.
+    assert!(!c[1].id.is_empty() && c[1].id != c[0].id, "{:?}", c[1].id);
+}
+
+/// Other office apps see the mention as `@label` text in both comment parts; the structured
+/// mention sits in the modern part's extension list under the file ids (`nc:` / `mailto:`).
+#[test]
+fn mentions_show_as_text_and_sit_in_an_extension() {
+    let bytes = deckcraft_pptx::export(&mention_deck()).expect("export");
+    let modern = part(&bytes, "ppt/comments/modernComment1.xml");
+    assert!(modern.contains("<a:t>@Ada Lovelace please check</a:t>"), "{modern}");
+    assert!(modern.contains(THREAD_ID) && modern.contains(REPLY_ID), "the comments keep their own ids: {modern}");
+    assert!(modern.contains("p188:extLst") && modern.contains(r#"id="nc:ada""#) && modern.contains(r#"id="mailto:bob@example.org""#), "{modern}");
+    // The extension follows the comment's text, as the schema orders a comment's children.
+    let thread_text = modern.rfind("<a:t>@Ada Lovelace").expect("thread text");
+    let ada_at = modern.find(r#"id="nc:ada""#).expect("ada");
+    assert!(ada_at > thread_text, "{modern}");
+    let legacy = part(&bytes, "ppt/comments/comment1.xml");
+    assert!(legacy.contains("@Ada Lovelace please check"), "{legacy}");
+}
+
+/// Two comments that carry the same id (a duplicated slide) do not give the file two comments
+/// with one id: the second gets the file's own id, and its mentions still round-trip.
+#[test]
+fn a_repeated_comment_id_is_written_once() {
+    let mut p = mention_deck();
+    let s = Arc::make_mut(&mut p.slides[0]);
+    s.comments[1].id = THREAD_ID.into();
+    s.comments[1].mentions = vec![ada()];
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    assert_eq!(part(&bytes, "ppt/comments/modernComment1.xml").matches(THREAD_ID).count(), 1);
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    assert_eq!(q.slides[0].comments[1].mentions, vec![ada()]);
+    assert!(q.slides[0].comments[1].id != THREAD_ID);
+}
+
+/// A mention extension with junk (an unknown id scheme, an empty label, a huge list) keeps the
+/// comment and drops what does not read.
+#[test]
+fn a_damaged_mention_extension_keeps_the_comment() {
+    let bytes = deckcraft_pptx::export(&mention_deck()).expect("export");
+    let modern = part(&bytes, "ppt/comments/modernComment1.xml")
+        .replace(r#"id="nc:ada""#, r#"id="ftp:ada""#)
+        .replace(r#"label="bob@example.org""#, r#"label="""#);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("zip");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).expect("entry");
+        out.start_file(f.name(), zip::write::SimpleFileOptions::default()).expect("start");
+        if f.name() == "ppt/comments/modernComment1.xml" {
+            std::io::Write::write_all(&mut out, modern.as_bytes()).expect("write");
+        } else {
+            std::io::copy(&mut f, &mut out).expect("copy");
+        }
+    }
+    let q = deckcraft_pptx::import(&out.finish().expect("finish").into_inner()).expect("import");
+    let c = &q.slides[0].comments;
+    assert_eq!(c.len(), 2);
+    assert!(c[0].mentions.is_empty() && c[0].replies[0].mentions.is_empty(), "{c:?}");
+    assert_eq!(c[0].id, THREAD_ID);
 }

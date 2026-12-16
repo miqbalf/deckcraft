@@ -1951,6 +1951,8 @@ fn comment_from(c: craft_pptx::Comment) -> deckcraft_model::Comment {
         resolved: c.resolved,
         replies: c.replies.into_iter().map(comment_from).collect(),
         shape: c.shape.map(shape_id_from),
+        // Ids and mentions come from the modern part itself (`mentions::apply_import`).
+        ..Default::default()
     }
 }
 

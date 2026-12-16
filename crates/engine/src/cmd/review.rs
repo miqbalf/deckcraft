@@ -136,7 +136,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|doc, sel| {
         let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).ok_or_else(|| bad("comment.add", "no slide"))?);
         let initials: String = author.split_whitespace().filter_map(|w| w.chars().next()).collect();
-        sl.comments.push(Comment { author: author.clone(), initials, text, date: now(), x, y, resolved: false, replies: vec![], shape });
+        sl.comments.push(Comment { author: author.clone(), initials, text, date: now(), x, y, resolved: false, replies: vec![], shape, ..Default::default() });
         Ok(json!({"index": sl.comments.len() - 1}))
     })
 }
@@ -818,6 +818,46 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    fn comments(s: &Session) -> Vec<Comment> {
+        s.active().map(|d| d.doc.slides[0].comments.clone()).unwrap_or_default()
+    }
+
+    /// A comment keeps the people it mentions next to its text, each once, and only those its
+    /// text still shows as `@label`; it gets an id that a reply's differs from.
+    #[test]
+    fn a_comment_keeps_its_mentions_and_gets_an_id() {
+        let mut s = Session::with_new();
+        let ada = json!({"kind": "user", "id": "ada", "label": "Ada Lovelace"});
+        let gone = json!({"kind": "email", "id": "Gone@Example.org", "label": "gone@example.org"});
+        let v = s.execute("comment.add", &json!({"text": "@Ada Lovelace look", "mentions": [ada, ada, gone]})).unwrap();
+        let c = comments(&s);
+        assert_eq!(c[0].mentions.len(), 1, "{:?}", c[0].mentions);
+        assert_eq!(c[0].mentions[0].id, "ada");
+        assert!(deckcraft_model::is_comment_guid(&c[0].id), "{}", c[0].id);
+        assert_eq!(v["id"].as_str(), Some(c[0].id.as_str()), "the command answers with the id");
+        let bob = json!({"kind": "email", "id": "Bob@Example.org", "label": "Bob"});
+        let r = s.execute("comment.reply", &json!({"index": 0, "text": "@Bob see", "mentions": [bob]})).unwrap();
+        let c = comments(&s);
+        assert_eq!(c[0].replies[0].mentions[0].id, "bob@example.org", "an address is kept in lower case");
+        assert!(r["id"].as_str().is_some_and(|id| id != c[0].id), "the reply has its own id");
+    }
+
+    /// A window may choose the id (to follow the comment while a live room takes it); a taken or
+    /// malformed id, and a malformed mention, are refused with nothing changed.
+    #[test]
+    fn a_chosen_comment_id_is_kept_and_a_bad_one_refused() {
+        let mut s = Session::with_new();
+        let id = "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}";
+        s.execute("comment.add", &json!({"text": "first", "commentId": id})).unwrap();
+        assert_eq!(comments(&s)[0].id, id);
+        assert!(s.execute("comment.add", &json!({"text": "again", "commentId": id})).is_err(), "taken");
+        assert!(s.execute("comment.reply", &json!({"index": 0, "text": "r", "commentId": id})).is_err(), "taken by the thread");
+        assert!(s.execute("comment.add", &json!({"text": "x", "commentId": "c1"})).is_err(), "not a GUID");
+        assert!(s.execute("comment.add", &json!({"text": "@x", "mentions": [{"kind": "group", "id": "x", "label": "x"}]})).is_err());
+        assert!(s.execute("comment.add", &json!({"text": "@x", "mentions": [{"kind": "email", "id": "no-at", "label": "x"}]})).is_err());
+        assert_eq!(comments(&s).len(), 1, "nothing was added");
+    }
 
     #[test]
     fn previous_and_next_comment_walk_the_deck() {

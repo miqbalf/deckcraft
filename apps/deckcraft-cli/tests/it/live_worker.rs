@@ -400,6 +400,24 @@ fn the_saved_file_keeps_exclusive_steps() {
     assert!(file.media.iter().any(|m| *m.data == PNG), "the picture's bytes are saved");
 }
 
+/// A comment that mentions someone, made live as a step, is in the file the worker writes with
+/// its id and mention, and reads back as `@label` text.
+#[test]
+fn the_saved_file_keeps_a_comment_with_its_mentions() {
+    let mut rig = Rig::stepping(&deck_bytes(basic));
+    let id = "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}";
+    let ada = json!({"kind": "user", "id": "ada", "label": "Ada Lovelace"});
+    rig.live.run(&mut rig.session, "comment.add", &json!({"text": "@Ada Lovelace look", "commentId": id, "mentions": [ada]})).expect("asked");
+    for _ in 0..8 {
+        rig.settle();
+    }
+    let file = reopened(&rig.saved());
+    let c = &file.slides[0].comments;
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert!(c[0].id == id && c[0].text.contains("@Ada Lovelace"), "{c:?}");
+    assert_eq!(c[0].mentions.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["ada"]);
+}
+
 #[test]
 fn the_worker_names_the_editors_schema_and_takes_the_steps_switch() {
     assert!(DeckService.schema() == deckcraft_live::schema(), "the editors' schema");
