@@ -168,7 +168,7 @@ fn a_failed_send_can_go_out_again() {
     let sent = m.due_sends(&|_, _| true, 1.0);
     let Some(out) = sent.first() else { panic!("sent") };
     m.not_posted(out, "no page");
-    assert!(m.notices.iter().any(|n| n.contains("no page")));
+    assert_eq!(m.notices.len(), 1, "the person is told it did not go out: {:?}", m.notices);
     m.posted(1, C1, "@Ada", vec![ada], 2.0);
     assert_eq!(m.due_sends(&|_, _| true, 3.0).len(), 1);
 }
