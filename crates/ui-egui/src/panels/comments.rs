@@ -70,6 +70,7 @@ pub(super) fn comments(app: &mut SlideApp, ui: &mut Ui) {
         app.dialog = Some(crate::dialogs::Dialog::new("comment"));
     }
     ui.separator();
+    crate::app::mentions::share_prompts(app, ui);
     let threads: Vec<(usize, Vec<deckcraft_model::Comment>)> = app
         .session
         .active()
@@ -150,10 +151,12 @@ fn comment_card(app: &mut SlideApp, ui: &mut Ui, slide: usize, index: usize, c: 
                     }
                     let id = ui.scope_id().with(("reply", slide, index));
                     let mut txt: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
-                    let r = ui.add(egui::TextEdit::singleline(&mut txt).hint_text("Reply…").desired_width(ui.available_width()));
+                    let field = format!("reply-{slide}-{index}");
+                    let width = ui.available_width();
+                    let r = crate::app::mentions::mention_editor(app, ui, &field, &mut txt, false, "Reply…", width);
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !txt.trim().is_empty() {
                         focus_comment(app, slide, index);
-                        run(app, "comment.reply", json!({"index": index, "text": txt}));
+                        app.post_comment(&field, "comment.reply", json!({"index": index}), &txt);
                         txt.clear();
                     }
                     ui.data_mut(|d| d.insert_temp(id, txt));

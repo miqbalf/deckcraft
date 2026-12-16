@@ -41,6 +41,7 @@ pub mod eyedropper;
 pub mod icons;
 pub mod live;
 pub mod media;
+pub mod mentions;
 pub mod menus;
 pub mod opening;
 pub mod presenter;
@@ -376,6 +377,8 @@ pub struct SlideApp {
     share_routes: HashMap<u64, (String, craft_share::ShareRoute)>,
     /// Saves handed to a page that answers each, waiting for its answer (`app::host_saves`).
     pending_host_saves: Vec<app::host_saves::PendingHostSave>,
+    /// Comment @mentions through the framing page ([`mentions`]).
+    pub(crate) mentions: mentions::Mentions,
     /// The page framing the app is sending fonts that are still arriving ([`SlideApp::host_fonts_coming`]).
     host_fonts_coming: bool,
     /// Owner/generation/cause bookkeeping for the canvas text IME producer.

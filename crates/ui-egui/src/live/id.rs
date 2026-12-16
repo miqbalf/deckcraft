@@ -4,6 +4,15 @@
 
 /// (English key, Indonesian).
 pub(super) const ID: &[(&str, &str)] = &[
+    // Comment @mentions (MN1, `crate::mentions`).
+    ("The mention could not be sent: {error}", "Sebutan tidak dapat dikirim: {error}"),
+    ("{name} can't open this file", "{name} tidak dapat membuka berkas ini"),
+    ("Share and mention", "Bagikan dan sebut"),
+    ("Cancel", "Batal"),
+    ("Shared with {name} and told them about your comment.", "Dibagikan kepada {name} dan mereka sudah diberi tahu tentang komentar Anda."),
+    ("Couldn't share with {name}: {error}", "Tidak dapat berbagi dengan {name}: {error}"),
+    ("can't open this file yet", "belum dapat membuka berkas ini"),
+    ("People to mention", "Orang yang dapat disebut"),
     ("That change could not be made, try again.", "Perubahan itu tidak dapat dibuat, coba lagi."),
     ("That change is too large to make while others are editing.", "Perubahan itu terlalu besar untuk dibuat saat orang lain sedang menyunting."),
     (
@@ -57,12 +66,12 @@ mod tests {
     #[test]
     fn every_step_line_is_translated() {
         let keys =
-            deckcraft_live::step::STEP_TEXTS.iter().chain([&deckcraft_live::NOT_YET_TEXT, &deckcraft_live::MEDIA_TEXT, &super::super::KEPT_TEXT]);
+            deckcraft_live::step::STEP_TEXTS.iter().chain([&deckcraft_live::NOT_YET_TEXT, &deckcraft_live::MEDIA_TEXT, &super::super::KEPT_TEXT]).chain(crate::mentions::MENTION_TEXTS);
         for k in keys {
             let row = ID.iter().find(|(e, _)| e == k);
             assert!(row.is_some(), "{k} has an Indonesian row");
             if let Some((e, t)) = row {
-                for ph in ["{name}", "{what}"] {
+                for ph in ["{name}", "{what}", "{error}"] {
                     assert_eq!(e.contains(ph), t.contains(ph), "{k}: {ph} kept");
                 }
             }
