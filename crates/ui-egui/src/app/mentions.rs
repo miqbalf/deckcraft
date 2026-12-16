@@ -98,7 +98,15 @@ impl SlideApp {
 
 /// A comment field with the @mention picker: `field` names it (one draft per field). Without a
 /// page that takes mentions it is the plain field.
-pub(crate) fn mention_editor(app: &mut SlideApp, ui: &mut Ui, field: &str, text: &mut String, multiline: bool, hint: &str, width: f32) -> egui::Response {
+pub(crate) fn mention_editor(
+    app: &mut SlideApp,
+    ui: &mut Ui,
+    field: &str,
+    text: &mut String,
+    multiline: bool,
+    hint: &str,
+    width: f32,
+) -> egui::Response {
     let id = egui::Id::unique(("mention-field", field));
     let active = app.mentions_on();
     let here = active && app.mentions.picker.as_ref().is_some_and(|p| p.field == field);
@@ -132,7 +140,8 @@ pub(crate) fn mention_editor(app: &mut SlideApp, ui: &mut Ui, field: &str, text:
             app.mentions.typed(field, q, now);
         } else if here {
             // Focus left the field: the picker closes, unless the press is on its list.
-            let on_list = app.mentions.picker.as_ref().and_then(|p| p.popup).is_some_and(|r| ui.ctx().pointer_latest_pos().is_some_and(|pos| r.contains(pos)));
+            let on_list =
+                app.mentions.picker.as_ref().and_then(|p| p.popup).is_some_and(|r| ui.ctx().pointer_latest_pos().is_some_and(|pos| r.contains(pos)));
             if !on_list {
                 app.mentions.typed(field, None, now);
             }

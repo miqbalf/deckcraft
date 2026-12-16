@@ -63,13 +63,35 @@ pub struct Note {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MentionIn {
     /// The page's `host` message: whether it takes mentions, and a comment to open.
-    Host { mentions: bool, focus: Option<String> },
-    Found { id: String, people: Vec<Person> },
-    SearchFailed { id: String },
-    Sent { id: String, need_share: Vec<Mention>, skipped: Vec<(String, String)> },
-    SendFailed { id: String, error: String },
-    Shared { id: String, shared: Vec<String>, failed: Vec<(String, String)> },
-    ShareFailed { id: String, error: String },
+    Host {
+        mentions: bool,
+        focus: Option<String>,
+    },
+    Found {
+        id: String,
+        people: Vec<Person>,
+    },
+    SearchFailed {
+        id: String,
+    },
+    Sent {
+        id: String,
+        need_share: Vec<Mention>,
+        skipped: Vec<(String, String)>,
+    },
+    SendFailed {
+        id: String,
+        error: String,
+    },
+    Shared {
+        id: String,
+        shared: Vec<String>,
+        failed: Vec<(String, String)>,
+    },
+    ShareFailed {
+        id: String,
+        error: String,
+    },
 }
 
 /// [`crate::Services::host_mention`]: post a message to the page. An error means it did not
@@ -258,16 +280,8 @@ impl Mentions {
                 }
             }
             _ => {
-                self.picker = Some(Picker {
-                    field: field.to_owned(),
-                    start,
-                    query: q,
-                    changed_at: now,
-                    asked: None,
-                    people: vec![],
-                    selected: 0,
-                    popup: None,
-                });
+                self.picker =
+                    Some(Picker { field: field.to_owned(), start, query: q, changed_at: now, asked: None, people: vec![], selected: 0, popup: None });
             }
         }
     }
@@ -377,13 +391,8 @@ impl Mentions {
                 }
                 continue;
             }
-            let fresh: Vec<Mention> = w
-                .note
-                .mentions
-                .iter()
-                .filter(|m| self.told.insert((w.note.comment_id.clone(), m.kind, m.id.clone())))
-                .cloned()
-                .collect();
+            let fresh: Vec<Mention> =
+                w.note.mentions.iter().filter(|m| self.told.insert((w.note.comment_id.clone(), m.kind, m.id.clone()))).cloned().collect();
             if fresh.is_empty() {
                 continue;
             }

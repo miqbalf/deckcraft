@@ -65,8 +65,10 @@ mod tests {
     /// Every line a step shows has its Indonesian row, with the same placeholders.
     #[test]
     fn every_step_line_is_translated() {
-        let keys =
-            deckcraft_live::step::STEP_TEXTS.iter().chain([&deckcraft_live::NOT_YET_TEXT, &deckcraft_live::MEDIA_TEXT, &super::super::KEPT_TEXT]).chain(crate::mentions::MENTION_TEXTS);
+        let keys = deckcraft_live::step::STEP_TEXTS
+            .iter()
+            .chain([&deckcraft_live::NOT_YET_TEXT, &deckcraft_live::MEDIA_TEXT, &super::super::KEPT_TEXT])
+            .chain(crate::mentions::MENTION_TEXTS);
         for k in keys {
             let row = ID.iter().find(|(e, _)| e == k);
             assert!(row.is_some(), "{k} has an Indonesian row");
