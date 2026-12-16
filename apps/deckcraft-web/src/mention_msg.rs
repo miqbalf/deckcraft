@@ -49,13 +49,15 @@ pub fn parse(json: &str) -> Option<MentionIn> {
         "mention-search-failed" => Some(MentionIn::SearchFailed { id: id(&v)? }),
         "mention-send-result" => Some(MentionIn::Sent {
             id: id(&v)?,
+            sent: strings(&v, "sent"),
             need_share: list(&v, "needShare").iter().filter_map(mention).collect(),
             skipped: reasons(&v, "skipped"),
         }),
         "mention-send-failed" => Some(MentionIn::SendFailed { id: id(&v)?, error: error(&v) }),
         "mention-share-result" => Some(MentionIn::Shared {
             id: id(&v)?,
-            shared: list(&v, "shared").iter().filter_map(|s| s.as_str().map(str::to_owned)).collect(),
+            shared: strings(&v, "shared"),
+            sent: strings(&v, "sent"),
             failed: reasons(&v, "failed"),
         }),
         "mention-share-failed" => Some(MentionIn::ShareFailed { id: id(&v)?, error: error(&v) }),
@@ -96,6 +98,11 @@ fn id(v: &Value) -> Option<String> {
 
 fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     v.get(key).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+/// A list of ids (`sent`, `shared`); anything that is not a string is left out.
+fn strings(v: &Value, key: &str) -> Vec<String> {
+    list(v, key).iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()
 }
 
 fn clean(s: &str) -> String {
@@ -174,7 +181,8 @@ mod tests {
             r#"{"type":"deckcraft:mention-send-result","id":"mention-send-2","sent":["ada"],
                 "needShare":[{"kind":"email","id":"bob@example.org","label":"Bob"}],"skipped":[{"id":"cy","reason":"mail_failed"}]}"#,
         );
-        let Some(MentionIn::Sent { need_share, skipped, .. }) = sent else { panic!("{sent:?}") };
+        let Some(MentionIn::Sent { sent, need_share, skipped, .. }) = sent else { panic!("{sent:?}") };
+        assert_eq!(sent, ["ada"], "who was told travels too");
         assert_eq!(need_share[0].id, "bob@example.org");
         assert_eq!(skipped, vec![("cy".to_owned(), "mail_failed".to_owned())]);
         let shared = parse(r#"{"type":"deckcraft:mention-share-result","id":"mention-share-3","shared":["bob@example.org"],"sent":[],"failed":[]}"#);

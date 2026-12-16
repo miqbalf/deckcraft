@@ -78,6 +78,9 @@ pub enum MentionIn {
     },
     Sent {
         id: String,
+        /// The ids told (a user here may also be in `skipped` with `mail_failed`: told in
+        /// Nextcloud, not emailed).
+        sent: Vec<String>,
         need_share: Vec<Mention>,
         skipped: Vec<(String, String)>,
     },
@@ -88,6 +91,8 @@ pub enum MentionIn {
     Shared {
         id: String,
         shared: Vec<String>,
+        /// The ids told after the share.
+        sent: Vec<String>,
         failed: Vec<(String, String)>,
     },
     ShareFailed {
@@ -510,7 +515,7 @@ impl Mentions {
                     p.people.clear();
                 }
             }
-            MentionIn::Sent { id, need_share, skipped } => {
+            MentionIn::Sent { id, sent: _, need_share, skipped } => {
                 let Some(note) = self.sends.remove(&id) else { return };
                 for (who, why) in skipped {
                     log::info!("mentions: a person was not told: {why}");
@@ -535,7 +540,7 @@ impl Mentions {
                 }
                 self.notices.push(tr(SEND_FAILED_TEXT).replace("{error}", tr(error_text(&error))));
             }
-            MentionIn::Shared { id, shared, failed } => {
+            MentionIn::Shared { id, shared, sent: _, failed } => {
                 let Some(note) = self.shares.remove(&id) else { return };
                 for m in &note.mentions {
                     if let Some((_, why)) = failed.iter().find(|(f, _)| *f == m.id) {

@@ -143,19 +143,19 @@ fn a_person_without_access_is_asked_about_and_shared_only_on_the_click() {
     m.posted(1, C1, "@Ada @Bob", vec![ada, bob.clone()], 0.0);
     let sent = m.due_sends(&|_, _| true, 1.0);
     let Some(MentionOut::Send { id, .. }) = sent.first() else { panic!("sent") };
-    m.answer(MentionIn::Sent { id: id.clone(), need_share: vec![bob.clone()], skipped: vec![] });
+    m.answer(MentionIn::Sent { id: id.clone(), sent: vec![], need_share: vec![bob.clone()], skipped: vec![] });
     assert_eq!(m.prompts.len(), 1);
     assert_eq!(m.prompts[0].person(), "Bob");
     let Some(MentionOut::Share { id, note }) = m.share(0) else { panic!("share") };
     assert_eq!(note.mentions, vec![bob.clone()]);
     assert!(m.prompts.is_empty());
-    m.answer(MentionIn::Shared { id, shared: vec!["bob".into()], failed: vec![] });
+    m.answer(MentionIn::Shared { id, shared: vec!["bob".into()], sent: vec!["bob".into()], failed: vec![] });
     assert!(m.notices.iter().any(|n| n.contains("Bob")), "{:?}", m.notices);
     // Cancel keeps the comment and tells nobody.
     m.posted(1, "{9A1C2B3D-1111-4222-8333-444455556666}", "@Bob", vec![bob.clone()], 2.0);
     let sent = m.due_sends(&|_, _| true, 3.0);
     let Some(MentionOut::Send { id, .. }) = sent.first() else { panic!("sent") };
-    m.answer(MentionIn::Sent { id: id.clone(), need_share: vec![bob], skipped: vec![] });
+    m.answer(MentionIn::Sent { id: id.clone(), sent: vec![], need_share: vec![bob], skipped: vec![] });
     m.cancel(0);
     assert!(m.prompts.is_empty() && m.share(0).is_none());
 }
@@ -197,7 +197,7 @@ fn failures_and_skips_read_as_sentences() {
     let sent = m.due_sends(&|_, _| true, 1.0);
     let Some(MentionOut::Send { id, .. }) = sent.first() else { panic!("sent") };
     let skipped = vec![("ada".to_owned(), "mail_failed".to_owned()), ("bob".to_owned(), "already_sent".to_owned())];
-    m.answer(MentionIn::Sent { id: id.clone(), need_share: vec![], skipped });
+    m.answer(MentionIn::Sent { id: id.clone(), sent: vec![], need_share: vec![], skipped });
     assert_eq!(m.notices.len(), 1, "{:?}", m.notices);
     assert!(m.notices[0].contains("Ada") && !m.notices[0].contains("mail_failed"), "{:?}", m.notices);
     for code in ["busy", "no_share_permission", "something new"] {
@@ -231,4 +231,38 @@ fn many_mentions_go_out_in_sends_of_at_most_ten() {
         assert!(sizes.len() > 1 && sizes.iter().all(|s| *s <= MAX_PER_SEND), "{n}: {sizes:?}");
         assert_eq!(sizes.iter().sum::<usize>(), n, "everyone once");
     }
+}
+
+/// The server's final codes (craft_office MN1 review fixes) read as sentences that name the
+/// person: a user told in Nextcloud whose email failed is not a failed mention, a person told
+/// too often today is named, and so is a share that needs a password.
+#[test]
+fn the_final_server_codes_name_the_person() {
+    let mut m = on();
+    let (ada, bob, cy) = (person("ada", "Ada", true).mention, person("bob", "Bob", true).mention, person("cy", "Cy", true).mention);
+    m.posted(1, C1, "@Ada @Bob @Cy", vec![ada.clone(), bob, cy], 0.0);
+    let sent = m.due_sends(&|_, _| true, 1.0);
+    let Some(MentionOut::Send { id, .. }) = sent.first() else { panic!("sent") };
+    let skipped = vec![("ada".to_owned(), "mail_failed".to_owned()), ("bob".to_owned(), "rate_limited".to_owned())];
+    m.answer(MentionIn::Sent { id: id.clone(), sent: vec!["ada".into(), "cy".into()], need_share: vec![], skipped });
+    let ada_line = m.notices.iter().find(|n| n.contains("Ada")).cloned().unwrap_or_default();
+    assert!(ada_line.contains("email") && !ada_line.contains("not told"), "told in Nextcloud, only not emailed: {:?}", m.notices);
+    let bob_line = m.notices.iter().find(|n| n.contains("Bob")).cloned().unwrap_or_default();
+    assert!(!bob_line.is_empty() && !bob_line.contains("rate_limited"), "rate_limited names the person: {:?}", m.notices);
+    assert!(!m.notices.iter().any(|n| n.contains("Cy")), "a person told fully is not mentioned");
+    // A share that needs a password, and a person shared with but told too often today.
+    m.notices.clear();
+    m.posted(1, "{9A1C2B3D-1111-4222-8333-444455556666}", "@Ada @Bob", vec![ada.clone(), person("bob", "Bob", false).mention], 2.0);
+    let sent = m.due_sends(&|_, _| true, 3.0);
+    let Some(MentionOut::Send { id, .. }) = sent.first() else { panic!("sent") };
+    m.answer(MentionIn::Sent { id: id.clone(), sent: vec![], need_share: vec![ada, person("bob", "Bob", false).mention], skipped: vec![] });
+    let Some(MentionOut::Share { id: a, .. }) = m.share(0) else { panic!("share") };
+    let Some(MentionOut::Share { id: b, .. }) = m.share(0) else { panic!("share") };
+    m.answer(MentionIn::Shared { id: a, shared: vec![], sent: vec![], failed: vec![("ada".into(), "password_required".into())] });
+    m.answer(MentionIn::Shared { id: b, shared: vec!["bob".into()], sent: vec![], failed: vec![("bob".into(), "rate_limited".into())] });
+    let ada_line = m.notices.iter().find(|n| n.contains("Ada")).cloned().unwrap_or_default();
+    assert!(ada_line.contains("password"), "{:?}", m.notices);
+    let bob_line = m.notices.iter().find(|n| n.contains("Bob")).cloned().unwrap_or_default();
+    assert!(bob_line.starts_with("Shared with Bob") && !bob_line.contains("rate_limited"), "shared, not told: {:?}", m.notices);
+    assert!(error_text("session_expired").contains("reload"), "{}", error_text("session_expired"));
 }
