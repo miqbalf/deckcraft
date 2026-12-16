@@ -135,6 +135,13 @@ fn person(v: &Value) -> Option<Person> {
 mod tests {
     use super::*;
 
+    /// The listener serialises only these: never `deckcraft:open`, which carries a whole file.
+    #[test]
+    fn only_mention_answers_and_host_are_read() {
+        assert!(wants("deckcraft:host") && wants("deckcraft:mention-send-result"));
+        assert!(!wants("deckcraft:open") && !wants("deckcraft:mention-send") && !wants("wordcraft:host"));
+    }
+
     #[test]
     fn host_says_mentions_only_for_true_and_passes_the_comment_to_open() {
         let on = parse(r#"{"type":"deckcraft:host","saves":true,"mentions":true,"focusComment":"c:{A}"}"#);

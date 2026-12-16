@@ -99,7 +99,7 @@ impl SlideApp {
 /// A comment field with the @mention picker: `field` names it (one draft per field). Without a
 /// page that takes mentions it is the plain field.
 pub(crate) fn mention_editor(app: &mut SlideApp, ui: &mut Ui, field: &str, text: &mut String, multiline: bool, hint: &str, width: f32) -> egui::Response {
-    let id = egui::Id::new(("mention-field", field));
+    let id = egui::Id::unique(("mention-field", field));
     let active = app.mentions_on();
     let here = active && app.mentions.picker.as_ref().is_some_and(|p| p.field == field);
     let listed = here && app.mentions.picker.as_ref().is_some_and(|p| !p.people.is_empty());
