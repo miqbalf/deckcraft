@@ -28,6 +28,8 @@ pub const MAX_QUERY_CHARS: usize = 64;
 pub const MAX_PEOPLE: usize = 8;
 /// The longest excerpt of the comment sent with a mention, in characters.
 pub const MAX_EXCERPT_CHARS: usize = 300;
+/// The most people one `mention-send` or `mention-share` names (the page's and server's limit).
+pub const MAX_PER_SEND: usize = 10;
 /// How long typing must pause before the page is asked.
 pub const DEBOUNCE_SECS: f64 = 0.25;
 /// How long a posted comment may wait for its live step before its mentions are dropped.
@@ -432,10 +434,13 @@ impl Mentions {
             if fresh.is_empty() {
                 continue;
             }
-            let note = Note { mentions: fresh, ..w.note };
-            let id = self.id("send");
-            self.sends.insert(id.clone(), note.clone());
-            out.push(MentionOut::Send { id, note });
+            // The page takes at most [`MAX_PER_SEND`] people in one message.
+            for chunk in fresh.chunks(MAX_PER_SEND) {
+                let note = Note { mentions: chunk.to_vec(), ..w.note.clone() };
+                let id = self.id("send");
+                self.sends.insert(id.clone(), note.clone());
+                out.push(MentionOut::Send { id, note });
+            }
         }
         out
     }
@@ -552,7 +557,8 @@ impl Mentions {
 
 /// The page's error code as a plain sentence (an English key): a call that failed
 /// (`disabled`, `bad_request`, `forbidden`, `not_found`, `busy`, `unavailable`) or a share that
-/// failed (`no_share_permission`, `mail_share_off`, `share_failed`). Anything else reads as
+/// failed (`no_share_permission`, `mail_share_off`, `share_failed`, and a share whose
+/// notification or mail did not go out: `notify_failed`, `mail_failed`). Anything else reads as
 /// unavailable.
 #[must_use]
 pub fn error_text(code: &str) -> &'static str {
@@ -565,6 +571,8 @@ pub fn error_text(code: &str) -> &'static str {
         "no_share_permission" => NO_SHARE_PERMISSION_TEXT,
         "mail_share_off" => MAIL_SHARE_OFF_TEXT,
         "share_failed" => SHARE_FAILED_REASON_TEXT,
+        "notify_failed" => NOTIFY_FAILED_TEXT,
+        "mail_failed" => MAIL_FAILED_TEXT,
         _ => UNAVAILABLE_TEXT,
     }
 }

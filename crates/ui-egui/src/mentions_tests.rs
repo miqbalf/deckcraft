@@ -212,3 +212,23 @@ fn an_excerpt_is_cut_at_a_word() {
     assert!(e.chars().count() <= MAX_EXCERPT_CHARS && e.ends_with('…') && !e.contains("wor…"), "{e}");
     assert_eq!(excerpt(" short "), "short");
 }
+
+/// More people than one message takes go out in several sends of at most ten, each person once.
+#[test]
+fn many_mentions_go_out_in_sends_of_at_most_ten() {
+    for n in [11, 20] {
+        let mut m = on();
+        let people: Vec<Mention> = (0..n).map(|i| person(&format!("u{i}"), &format!("U{i}"), true).mention).collect();
+        m.posted(1, C1, "text", people, 0.0);
+        let sent = m.due_sends(&|_, _| true, 1.0);
+        let sizes: Vec<usize> = sent
+            .iter()
+            .map(|o| match o {
+                MentionOut::Send { note, .. } => note.mentions.len(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert!(sizes.len() > 1 && sizes.iter().all(|s| *s <= MAX_PER_SEND), "{n}: {sizes:?}");
+        assert_eq!(sizes.iter().sum::<usize>(), n, "everyone once");
+    }
+}
