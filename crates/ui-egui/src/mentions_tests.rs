@@ -174,12 +174,35 @@ fn a_failed_send_can_go_out_again() {
 }
 
 #[test]
-fn the_page_can_ask_to_open_a_comment() {
+fn the_page_can_ask_to_open_a_comment_once_per_value() {
     let mut m = Mentions::default();
     m.answer(MentionIn::Host { mentions: false, focus: Some(format!("c:{C1}")) });
     assert_eq!(m.focus(), Some(C1));
     m.focused();
     assert_eq!(m.focus(), None);
+    // The same value again (a restored page, the closing `host` message) does not move the window.
+    m.answer(MentionIn::Host { mentions: true, focus: Some(format!("c:{C1}")) });
+    assert_eq!(m.focus(), None);
+    m.answer(MentionIn::Host { mentions: true, focus: Some("c:{9A1C2B3D-1111-4222-8333-444455556666}".into()) });
+    assert!(m.focus().is_some(), "another comment does");
+}
+
+/// The page's codes read as plain sentences; a person the server skipped for a reason worth
+/// telling is named, the others (self, already sent) are not.
+#[test]
+fn failures_and_skips_read_as_sentences() {
+    let mut m = on();
+    let (ada, bob) = (person("ada", "Ada", true).mention, person("bob", "Bob", true).mention);
+    m.posted(1, C1, "@Ada @Bob", vec![ada, bob], 0.0);
+    let sent = m.due_sends(&|_, _| true, 1.0);
+    let Some(MentionOut::Send { id, .. }) = sent.first() else { panic!("sent") };
+    let skipped = vec![("ada".to_owned(), "mail_failed".to_owned()), ("bob".to_owned(), "already_sent".to_owned())];
+    m.answer(MentionIn::Sent { id: id.clone(), need_share: vec![], skipped });
+    assert_eq!(m.notices.len(), 1, "{:?}", m.notices);
+    assert!(m.notices[0].contains("Ada") && !m.notices[0].contains("mail_failed"), "{:?}", m.notices);
+    for code in ["busy", "no_share_permission", "something new"] {
+        assert!(!error_text(code).contains('_') && !error_text(code).is_empty(), "{code}");
+    }
 }
 
 #[test]

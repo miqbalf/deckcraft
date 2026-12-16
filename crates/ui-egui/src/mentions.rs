@@ -203,6 +203,9 @@ pub struct Mentions {
     on: bool,
     /// A comment the page asked to open (`focusComment`), until it is found.
     focus: Option<String>,
+    /// The last `focusComment` the page sent: the same value again (a page restored from the
+    /// back-forward cache, the closing `host` message) does not move the window.
+    last_focus: Option<String>,
     pub picker: Option<Picker>,
     /// A field's `@` closed with Escape: the picker stays closed for that `@`.
     dismissed: Option<(String, usize)>,
@@ -228,13 +231,46 @@ pub const CANCEL_TEXT: &str = "Cancel";
 /// Told after Share and mention.
 pub const SHARED_TEXT: &str = "Shared with {name} and told them about your comment.";
 pub const SHARE_FAILED_TEXT: &str = "Couldn't share with {name}: {error}";
+/// Told when one person was skipped: `{error}` is [`skip_text`].
+pub const NOT_TOLD_TEXT: &str = "{name} was not told: {error}";
+pub const DISABLED_TEXT: &str = "mentions are turned off on this server";
+pub const BAD_REQUEST_TEXT: &str = "the server did not accept the request";
+pub const FORBIDDEN_TEXT: &str = "you are not allowed to do that";
+pub const NOT_FOUND_TEXT: &str = "the file was not found";
+pub const BUSY_TEXT: &str = "the server is busy, try again in a moment";
+pub const UNAVAILABLE_TEXT: &str = "the server could not be reached";
+pub const NO_SHARE_PERMISSION_TEXT: &str = "you are not allowed to share this file";
+pub const MAIL_SHARE_OFF_TEXT: &str = "sharing by email is turned off on this server";
+pub const SHARE_FAILED_REASON_TEXT: &str = "the file could not be shared";
+pub const NOTIFY_FAILED_TEXT: &str = "the notification could not be delivered";
+pub const MAIL_FAILED_TEXT: &str = "the email could not be sent";
 /// The picker row of someone without access.
 pub const NO_ACCESS_YET_TEXT: &str = "can't open this file yet";
 /// The picker's accessible name.
 pub const PEOPLE_TEXT: &str = "People to mention";
 /// Every English line this module shows, for the translation catalogue.
-pub const MENTION_TEXTS: &[&str] =
-    &[SEND_FAILED_TEXT, CANT_OPEN_TEXT, SHARE_AND_MENTION_TEXT, CANCEL_TEXT, SHARED_TEXT, SHARE_FAILED_TEXT, NO_ACCESS_YET_TEXT, PEOPLE_TEXT];
+pub const MENTION_TEXTS: &[&str] = &[
+    SEND_FAILED_TEXT,
+    CANT_OPEN_TEXT,
+    SHARE_AND_MENTION_TEXT,
+    CANCEL_TEXT,
+    SHARED_TEXT,
+    SHARE_FAILED_TEXT,
+    NO_ACCESS_YET_TEXT,
+    PEOPLE_TEXT,
+    NOT_TOLD_TEXT,
+    DISABLED_TEXT,
+    BAD_REQUEST_TEXT,
+    FORBIDDEN_TEXT,
+    NOT_FOUND_TEXT,
+    BUSY_TEXT,
+    UNAVAILABLE_TEXT,
+    NO_SHARE_PERMISSION_TEXT,
+    MAIL_SHARE_OFF_TEXT,
+    SHARE_FAILED_REASON_TEXT,
+    NOTIFY_FAILED_TEXT,
+    MAIL_FAILED_TEXT,
+];
 
 fn tr(key: &str) -> &str {
     crate::live::tr(key)
@@ -449,8 +485,9 @@ impl Mentions {
                 if !mentions {
                     self.picker = None;
                 }
-                if let Some(f) = focus.and_then(|f| f.strip_prefix("c:").map(str::to_owned)) {
-                    self.focus = Some(f);
+                if let Some(f) = focus.filter(|f| self.last_focus.as_ref() != Some(f)) {
+                    self.last_focus = Some(f.clone());
+                    self.focus = f.strip_prefix("c:").map(str::to_owned);
                 }
             }
             MentionIn::Found { id, people } => {
@@ -470,8 +507,12 @@ impl Mentions {
             }
             MentionIn::Sent { id, need_share, skipped } => {
                 let Some(note) = self.sends.remove(&id) else { return };
-                for (_, why) in skipped {
+                for (who, why) in skipped {
                     log::info!("mentions: a person was not told: {why}");
+                    let Some(text) = skip_text(&why) else { continue };
+                    if let Some(m) = note.mentions.iter().find(|m| m.id == who) {
+                        self.notices.push(tr(NOT_TOLD_TEXT).replace("{name}", &m.label).replace("{error}", tr(text)));
+                    }
                 }
                 for m in need_share {
                     let Some(m) = note.mentions.iter().find(|n| n.kind == m.kind && n.id == m.id).cloned() else { continue };
@@ -487,13 +528,13 @@ impl Mentions {
                 for m in &note.mentions {
                     self.told.remove(&(note.comment_id.clone(), m.kind, m.id.clone()));
                 }
-                self.notices.push(tr(SEND_FAILED_TEXT).replace("{error}", &error));
+                self.notices.push(tr(SEND_FAILED_TEXT).replace("{error}", tr(error_text(&error))));
             }
             MentionIn::Shared { id, shared, failed } => {
                 let Some(note) = self.shares.remove(&id) else { return };
                 for m in &note.mentions {
                     if let Some((_, why)) = failed.iter().find(|(f, _)| *f == m.id) {
-                        self.notices.push(tr(SHARE_FAILED_TEXT).replace("{name}", &m.label).replace("{error}", why));
+                        self.notices.push(tr(SHARE_FAILED_TEXT).replace("{name}", &m.label).replace("{error}", tr(error_text(why))));
                     } else if shared.contains(&m.id) {
                         self.notices.push(tr(SHARED_TEXT).replace("{name}", &m.label));
                     }
@@ -502,10 +543,40 @@ impl Mentions {
             MentionIn::ShareFailed { id, error } => {
                 let Some(note) = self.shares.remove(&id) else { return };
                 for m in &note.mentions {
-                    self.notices.push(tr(SHARE_FAILED_TEXT).replace("{name}", &m.label).replace("{error}", &error));
+                    self.notices.push(tr(SHARE_FAILED_TEXT).replace("{name}", &m.label).replace("{error}", tr(error_text(&error))));
                 }
             }
         }
+    }
+}
+
+/// The page's error code as a plain sentence (an English key): a call that failed
+/// (`disabled`, `bad_request`, `forbidden`, `not_found`, `busy`, `unavailable`) or a share that
+/// failed (`no_share_permission`, `mail_share_off`, `share_failed`). Anything else reads as
+/// unavailable.
+#[must_use]
+pub fn error_text(code: &str) -> &'static str {
+    match code {
+        "disabled" => DISABLED_TEXT,
+        "bad_request" => BAD_REQUEST_TEXT,
+        "forbidden" => FORBIDDEN_TEXT,
+        "not_found" => NOT_FOUND_TEXT,
+        "busy" => BUSY_TEXT,
+        "no_share_permission" => NO_SHARE_PERMISSION_TEXT,
+        "mail_share_off" => MAIL_SHARE_OFF_TEXT,
+        "share_failed" => SHARE_FAILED_REASON_TEXT,
+        _ => UNAVAILABLE_TEXT,
+    }
+}
+
+/// Why one person was skipped, when it is worth telling: the notification or the email did not
+/// go out. `self`, `unknown`, `invalid` and `already_sent` are not told.
+#[must_use]
+pub fn skip_text(reason: &str) -> Option<&'static str> {
+    match reason {
+        "notify_failed" => Some(NOTIFY_FAILED_TEXT),
+        "mail_failed" => Some(MAIL_FAILED_TEXT),
+        _ => None,
     }
 }
 
