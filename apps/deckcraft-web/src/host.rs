@@ -38,6 +38,11 @@
 //!   for any other presentation, or without `share`, the app says "No Nextcloud connected" and
 //!   does nothing else. Framed (`?host=parent`), `deckcraft:ready` says `shareButton: true`: the
 //!   app has its own Share button, so the host shows none.
+//! - `deckcraft:host` with `mentions: true` (from a framing host, never for a guest): `@` in a
+//!   comment opens a picker fed by `deckcraft:mention-search`, and a posted comment's people go
+//!   out in `deckcraft:mention-send` (and `deckcraft:mention-share` after **Share and mention**);
+//!   `focusComment: "c:<comment id>"` opens that comment. The listener and the messages are
+//!   [`crate::mentions`] and [`crate::mention_msg`]; the state is `deckcraft_ui_egui::mentions`.
 //! - `deckcraft:fonts { fonts: [{name, url}] }` (from the host): each same-origin font file is
 //!   fetched and installed like a font the user added; the missing-font notice waits for them.
 //! - `deckcraft:dirty` whenever unsaved changes appear or go away, `deckcraft:failed` when the
@@ -189,6 +194,11 @@ impl Bridge {
         if !author.is_empty() {
             app.session.prefs.author = author;
         }
+    }
+
+    /// Framed by a parent page (`?host=parent`), not a page that runs DeckCraft in its own document.
+    pub fn framed(&self) -> bool {
+        self.host.mode() == Mode::Parent
     }
 
     pub fn post_ready(&self) {
