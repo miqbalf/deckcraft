@@ -54,12 +54,9 @@ pub fn parse(json: &str) -> Option<MentionIn> {
             skipped: reasons(&v, "skipped"),
         }),
         "mention-send-failed" => Some(MentionIn::SendFailed { id: id(&v)?, error: error(&v) }),
-        "mention-share-result" => Some(MentionIn::Shared {
-            id: id(&v)?,
-            shared: strings(&v, "shared"),
-            sent: strings(&v, "sent"),
-            failed: reasons(&v, "failed"),
-        }),
+        "mention-share-result" => {
+            Some(MentionIn::Shared { id: id(&v)?, shared: strings(&v, "shared"), sent: strings(&v, "sent"), failed: reasons(&v, "failed") })
+        }
         "mention-share-failed" => Some(MentionIn::ShareFailed { id: id(&v)?, error: error(&v) }),
         _ => None,
     }
