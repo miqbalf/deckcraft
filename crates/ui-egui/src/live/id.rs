@@ -25,6 +25,21 @@ pub(super) const ID: &[(&str, &str)] = &[
     ("the file could not be shared", "berkas tidak dapat dibagikan"),
     ("the notification could not be delivered", "notifikasi tidak dapat dikirim"),
     ("the email could not be sent", "email tidak dapat dikirim"),
+    (
+        "this server needs a password on email shares, so share it from the Share panel",
+        "server ini mewajibkan kata sandi untuk berbagi lewat email, jadi bagikan dari panel Bagikan",
+    ),
+    (
+        "they were already told about this file many times today, try again tomorrow",
+        "mereka sudah berkali-kali diberi tahu tentang berkas ini hari ini, coba lagi besok",
+    ),
+    ("your session ended, reload the page to sign in again", "sesi Anda berakhir, muat ulang halaman untuk masuk lagi"),
+    ("{name} was told in Nextcloud, but the email could not be sent.", "{name} sudah diberi tahu di Nextcloud, tetapi email tidak dapat dikirim."),
+    (
+        "Shared with {name} and told them in Nextcloud, but the email could not be sent.",
+        "Dibagikan kepada {name} dan mereka sudah diberi tahu di Nextcloud, tetapi email tidak dapat dikirim.",
+    ),
+    ("Shared with {name}, but they were not told: {error}", "Dibagikan kepada {name}, tetapi mereka tidak diberi tahu: {error}"),
     ("That change could not be made, try again.", "Perubahan itu tidak dapat dibuat, coba lagi."),
     ("That change is too large to make while others are editing.", "Perubahan itu terlalu besar untuk dibuat saat orang lain sedang menyunting."),
     (

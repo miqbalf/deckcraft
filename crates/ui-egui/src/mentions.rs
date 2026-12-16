@@ -251,6 +251,15 @@ pub const MAIL_SHARE_OFF_TEXT: &str = "sharing by email is turned off on this se
 pub const SHARE_FAILED_REASON_TEXT: &str = "the file could not be shared";
 pub const NOTIFY_FAILED_TEXT: &str = "the notification could not be delivered";
 pub const MAIL_FAILED_TEXT: &str = "the email could not be sent";
+pub const PASSWORD_REQUIRED_TEXT: &str = "this server needs a password on email shares, so share it from the Share panel";
+pub const RATE_LIMITED_TEXT: &str = "they were already told about this file many times today, try again tomorrow";
+pub const SESSION_EXPIRED_TEXT: &str = "your session ended, reload the page to sign in again";
+/// A user told in Nextcloud whose email failed.
+pub const NOT_EMAILED_TEXT: &str = "{name} was told in Nextcloud, but the email could not be sent.";
+/// Share and mention: shared and told in Nextcloud, the email failed.
+pub const SHARED_NOT_EMAILED_TEXT: &str = "Shared with {name} and told them in Nextcloud, but the email could not be sent.";
+/// Share and mention: shared, but not told.
+pub const SHARED_NOT_TOLD_TEXT: &str = "Shared with {name}, but they were not told: {error}";
 /// The picker row of someone without access.
 pub const NO_ACCESS_YET_TEXT: &str = "can't open this file yet";
 /// The picker's accessible name.
@@ -277,6 +286,12 @@ pub const MENTION_TEXTS: &[&str] = &[
     SHARE_FAILED_REASON_TEXT,
     NOTIFY_FAILED_TEXT,
     MAIL_FAILED_TEXT,
+    PASSWORD_REQUIRED_TEXT,
+    RATE_LIMITED_TEXT,
+    SESSION_EXPIRED_TEXT,
+    NOT_EMAILED_TEXT,
+    SHARED_NOT_EMAILED_TEXT,
+    SHARED_NOT_TOLD_TEXT,
 ];
 
 fn tr(key: &str) -> &str {
@@ -515,12 +530,15 @@ impl Mentions {
                     p.people.clear();
                 }
             }
-            MentionIn::Sent { id, sent: _, need_share, skipped } => {
+            MentionIn::Sent { id, sent, need_share, skipped } => {
                 let Some(note) = self.sends.remove(&id) else { return };
                 for (who, why) in skipped {
                     log::info!("mentions: a person was not told: {why}");
-                    let Some(text) = skip_text(&why) else { continue };
-                    if let Some(m) = note.mentions.iter().find(|m| m.id == who) {
+                    let Some(m) = note.mentions.iter().find(|m| m.id == who) else { continue };
+                    // A user in `sent` whose mail failed was told in Nextcloud: not a failed mention.
+                    if why == "mail_failed" && sent.contains(&who) {
+                        self.notices.push(tr(NOT_EMAILED_TEXT).replace("{name}", &m.label));
+                    } else if let Some(text) = skip_text(&why) {
                         self.notices.push(tr(NOT_TOLD_TEXT).replace("{name}", &m.label).replace("{error}", tr(text)));
                     }
                 }
@@ -540,14 +558,21 @@ impl Mentions {
                 }
                 self.notices.push(tr(SEND_FAILED_TEXT).replace("{error}", tr(error_text(&error))));
             }
-            MentionIn::Shared { id, shared, sent: _, failed } => {
+            MentionIn::Shared { id, shared, sent, failed } => {
                 let Some(note) = self.shares.remove(&id) else { return };
                 for m in &note.mentions {
-                    if let Some((_, why)) = failed.iter().find(|(f, _)| *f == m.id) {
-                        self.notices.push(tr(SHARE_FAILED_TEXT).replace("{name}", &m.label).replace("{error}", tr(error_text(why))));
-                    } else if shared.contains(&m.id) {
-                        self.notices.push(tr(SHARED_TEXT).replace("{name}", &m.label));
-                    }
+                    let why = failed.iter().find(|(f, _)| *f == m.id).map(|(_, w)| w.as_str());
+                    let (was_shared, told) = (shared.contains(&m.id), sent.contains(&m.id));
+                    let line = match why {
+                        // Told in Nextcloud, only the email failed: shared and mentioned.
+                        Some("mail_failed") if told => tr(SHARED_NOT_EMAILED_TEXT).replace("{name}", &m.label),
+                        // Shared, but telling them failed (too often today, the notification, the mail).
+                        Some(w) if was_shared => tr(SHARED_NOT_TOLD_TEXT).replace("{name}", &m.label).replace("{error}", tr(error_text(w))),
+                        Some(w) => tr(SHARE_FAILED_TEXT).replace("{name}", &m.label).replace("{error}", tr(error_text(w))),
+                        None if was_shared => tr(SHARED_TEXT).replace("{name}", &m.label),
+                        None => continue,
+                    };
+                    self.notices.push(line);
                 }
             }
             MentionIn::ShareFailed { id, error } => {
@@ -564,7 +589,8 @@ impl Mentions {
 /// (`disabled`, `bad_request`, `forbidden`, `not_found`, `busy`, `unavailable`) or a share that
 /// failed (`no_share_permission`, `mail_share_off`, `share_failed`, and a share whose
 /// notification or mail did not go out: `notify_failed`, `mail_failed`). Anything else reads as
-/// unavailable.
+/// unavailable; `password_required`, `rate_limited` and `session_expired` are the server's final
+/// codes (craft_office MN1 review fixes).
 #[must_use]
 pub fn error_text(code: &str) -> &'static str {
     match code {
@@ -576,6 +602,9 @@ pub fn error_text(code: &str) -> &'static str {
         "no_share_permission" => NO_SHARE_PERMISSION_TEXT,
         "mail_share_off" => MAIL_SHARE_OFF_TEXT,
         "share_failed" => SHARE_FAILED_REASON_TEXT,
+        "password_required" => PASSWORD_REQUIRED_TEXT,
+        "rate_limited" => RATE_LIMITED_TEXT,
+        "session_expired" => SESSION_EXPIRED_TEXT,
         "notify_failed" => NOTIFY_FAILED_TEXT,
         "mail_failed" => MAIL_FAILED_TEXT,
         _ => UNAVAILABLE_TEXT,
@@ -583,11 +612,13 @@ pub fn error_text(code: &str) -> &'static str {
 }
 
 /// Why one person was skipped, when it is worth telling: the notification or the email did not
-/// go out. `self`, `unknown`, `invalid` and `already_sent` are not told.
+/// go out, or they were told about this file too often today. `self`, `invalid` and
+/// `already_sent` are not told.
 #[must_use]
 pub fn skip_text(reason: &str) -> Option<&'static str> {
     match reason {
         "notify_failed" => Some(NOTIFY_FAILED_TEXT),
+        "rate_limited" => Some(RATE_LIMITED_TEXT),
         "mail_failed" => Some(MAIL_FAILED_TEXT),
         _ => None,
     }
