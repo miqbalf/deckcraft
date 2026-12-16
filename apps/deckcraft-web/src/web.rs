@@ -69,6 +69,10 @@ pub fn start() {
                     if let Some(bridge) = &app_bridge {
                         bridge.connect(&mut services, cc.egui_ctx.clone());
                         bridge.listen_live(live_events.clone(), live.joining(), cc.egui_ctx.clone());
+                        // Comment @mentions: only a framing page answers them (`mentions: true`).
+                        if bridge.framed() {
+                            services.host_mention = crate::mentions::connect(services.host_mentions.clone(), cc.egui_ctx.clone());
+                        }
                     }
                     // The live lines in the page's language (Bahasa Indonesia or English).
                     if let Some(lang) = web_sys::window().and_then(|w| w.navigator().language()) {

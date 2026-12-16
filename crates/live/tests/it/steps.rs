@@ -437,3 +437,56 @@ fn a_step_given_during_a_drag_that_holds_a_remote_change_runs_after_the_drop() {
     assert!(!r.peers[0].notices.iter().any(|n| n.text == deckcraft_live::step::STEP_FAILED_TEXT), "{:?}", r.peers[0].notices);
     assert!(r.peers[1].doc().props.title == "During a drag", "the step ran after the drop");
 }
+
+/// A comment that mentions someone is a step: its id and mentions travel with it to the other
+/// editors and the saver, and it is not in the room before the step is over (the window posts
+/// the mention only then).
+#[test]
+fn a_comment_with_mentions_is_a_step_that_carries_them() {
+    let mut r = Room::with_steps(basic(), 2, 7);
+    let id = "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}";
+    let ada = json!({"kind": "user", "id": "ada", "label": "Ada Lovelace"});
+    r.peers[0].run("comment.add", json!({"text": "@Ada Lovelace look here", "commentId": id, "mentions": [ada]})).expect("asked");
+    assert!(r.peers[0].live.step_waiting().is_some(), "the comment waits for the room");
+    assert!(r.peers[1].doc().slides[0].comments.is_empty(), "not shared before the step");
+    settle(&mut r);
+    converged(&r);
+    assert!(r.peers[0].live.step_waiting().is_none(), "the step is over");
+    for p in [r.peers[1].doc(), std::sync::Arc::new(saved(&r))] {
+        let c = &p.slides[0].comments;
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0].id, id);
+        assert_eq!(c[0].mentions.len(), 1);
+        assert_eq!(c[0].mentions[0].id, "ada");
+    }
+    // A reply that mentions someone else carries its own id and mention too.
+    let bob = json!({"kind": "email", "id": "bob@example.org", "label": "bob@example.org"});
+    r.peers[1].run("comment.reply", json!({"index": 0, "text": "cc @bob@example.org", "mentions": [bob]})).expect("asked");
+    settle(&mut r);
+    converged(&r);
+    let reply = &r.peers[0].doc().slides[0].comments[0].replies[0];
+    assert!(deckcraft_model::is_comment_guid(&reply.id) && reply.mentions[0].id == "bob@example.org", "{reply:?}");
+}
+
+/// The relay's copy of a `deckcraft/4` room (collab-craft `Shadow`: typed roots, step content in
+/// `extras`) takes a room whose comment steps carry ids and mentions, whole and as the step's
+/// op: the new fields live inside the comments value's JSON text, which the relay does not read.
+#[test]
+fn the_relay_copy_of_a_revision_4_room_takes_comments_with_mentions() {
+    let mut r = Room::with_steps(basic(), 2, 9);
+    let mentions: Vec<serde_json::Value> =
+        (0..12).map(|i| json!({"kind": "email", "id": format!("p{i}@example.org"), "label": format!("p{i}@example.org")})).collect();
+    let text = (0..12).map(|i| format!("@p{i}@example.org")).collect::<Vec<_>>().join(" ");
+    r.peers[0].run("comment.add", json!({"text": text, "mentions": mentions})).expect("asked");
+    settle(&mut r);
+    converged(&r);
+    assert_eq!(r.peers[1].doc().slides[0].comments[0].mentions.len(), 12, "all twelve travel with the comment");
+    let state = craft_collab::Replica::state(r.peers[0].live.replica().expect("replica"));
+    for schema in ["deckcraft/4_d1mn1", deckcraft_live::schema().as_str()] {
+        let mut whole = craft_collab::shadow::Shadow::new(Some(schema));
+        assert_eq!(whole.admit_state(&state), Ok(()), "{schema}: the checkpoint");
+        assert!(whole.holds_step_content(), "{schema}: the comments are step content");
+        let mut op = craft_collab::shadow::Shadow::new(Some(schema));
+        assert_eq!(op.admit_op(&state, true), Ok(()), "{schema}: as a step's op");
+    }
+}

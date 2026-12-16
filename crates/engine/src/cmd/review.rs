@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use deckcraft_model::Comment;
+use deckcraft_model::{Comment, Mention, MentionKind};
 use serde_json::{Value, json};
 
 use super::{
@@ -12,8 +12,24 @@ use crate::{Result, Session, Target, UiRequest};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("comment.add", "New Comment", ["Review", "Comments"], Some("Cmd+Alt+M"), "{text, x?, y?, id?: shape}", has_slide, add),
-        cmd!("comment.reply", "Reply", ["Comments"], None, "{index, text}", has_slide, reply),
+        cmd!(
+            "comment.add",
+            "New Comment",
+            ["Review", "Comments"],
+            Some("Cmd+Alt+M"),
+            "{text, x?, y?, id?: shape, commentId?: \"{GUID}\", mentions?: [{kind: user|email, id, label}]} → {index, id}",
+            has_slide,
+            add
+        ),
+        cmd!(
+            "comment.reply",
+            "Reply",
+            ["Comments"],
+            None,
+            "{index, text, commentId?: \"{GUID}\", mentions?: [{kind: user|email, id, label}]} → {id}",
+            has_slide,
+            reply
+        ),
         cmd!("comment.delete", "Delete Comment", ["Review", "Comments"], None, "{index? | all?: bool}", has_slide, delete),
         cmd!("comment.resolve", "Resolve Thread", ["Comments"], None, "{index, resolved?: bool}", has_slide, resolve),
         cmd!(query "comment.list", "Comments", [], None, "{slide?} → comments", has_slide, list),
@@ -128,30 +144,75 @@ fn now() -> String {
     iso_utc(now_secs())
 }
 
+/// `mentions`: the people a new comment @mentions, each checked, kept only while `text` shows
+/// them as `@<label>` ([`Mention::kept_in`]).
+fn mentions_param(p: &Value, text: &str, cmd: &str) -> Result<Vec<Mention>> {
+    let Some(list) = p.get("mentions").filter(|v| !v.is_null()) else { return Ok(vec![]) };
+    let list = list.as_array().ok_or_else(|| bad(cmd, "`mentions` is not a list"))?;
+    let mut out = vec![];
+    for m in list {
+        let kind = match m.get("kind").and_then(Value::as_str) {
+            Some("user") => MentionKind::User,
+            Some("email") => MentionKind::Email,
+            _ => return Err(bad(cmd, "a mention's `kind` is not user or email")),
+        };
+        let (id, label) = (m.get("id").and_then(Value::as_str).unwrap_or(""), m.get("label").and_then(Value::as_str).unwrap_or(""));
+        out.push(Mention::checked(kind, id, label).ok_or_else(|| bad(cmd, "a mention has no usable id or label"))?);
+    }
+    Ok(Mention::kept_in(text, &out))
+}
+
+/// `commentId`: the id a window chose for the comment it adds (so it can follow the comment
+/// while a live room takes it), else a fresh one. An id another comment has is refused.
+fn comment_id_param(s: &Session, p: &Value, cmd: &str) -> Result<String> {
+    let Some(id) = p.get("commentId").filter(|v| !v.is_null()) else { return Ok(crate::comment_id::new_comment_id()) };
+    let id = id.as_str().filter(|id| deckcraft_model::is_comment_guid(id)).ok_or_else(|| bad(cmd, "`commentId` is not a {GUID}"))?;
+    let id = id.to_ascii_uppercase();
+    if s.active().is_some_and(|d| deckcraft_model::find_comment(&d.doc.slides, &id).is_some()) {
+        return Err(bad(cmd, "another comment has this `commentId`"));
+    }
+    Ok(id)
+}
+
 fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let text = str_param(p, "text").ok_or_else(|| bad("comment.add", "missing `text`"))?.to_string();
+    let mentions = mentions_param(p, &text, "comment.add")?;
+    let id = comment_id_param(s, p, "comment.add")?;
     let author = s.prefs.author.clone();
     let shape = id_param(p, "id", "comment.add")?.or_else(|| s.active().and_then(|d| d.selection.shapes.first().copied()));
     let (x, y) = (f64_or(p, "x", 10.0), f64_or(p, "y", 10.0));
     s.edit(|doc, sel| {
         let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).ok_or_else(|| bad("comment.add", "no slide"))?);
         let initials: String = author.split_whitespace().filter_map(|w| w.chars().next()).collect();
-        sl.comments.push(Comment { author: author.clone(), initials, text, date: now(), x, y, resolved: false, replies: vec![], shape });
-        Ok(json!({"index": sl.comments.len() - 1}))
+        sl.comments.push(Comment {
+            author: author.clone(),
+            initials,
+            text,
+            date: now(),
+            x,
+            y,
+            resolved: false,
+            replies: vec![],
+            shape,
+            id: id.clone(),
+            mentions,
+        });
+        Ok(json!({"index": sl.comments.len() - 1, "id": id}))
     })
 }
 
 fn reply(s: &mut Session, p: &Value) -> Result<Value> {
     let i = usize_param(p, "index").ok_or_else(|| bad("comment.reply", "missing `index`"))?;
     let text = str_param(p, "text").unwrap_or("").to_string();
+    let mentions = mentions_param(p, &text, "comment.reply")?;
+    let id = comment_id_param(s, p, "comment.reply")?;
     let author = s.prefs.author.clone();
     s.edit(|doc, sel| {
         let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).ok_or_else(|| bad("comment.reply", "no slide"))?);
         let c = sl.comments.get_mut(i).ok_or_else(|| bad("comment.reply", "no such comment"))?;
-        c.replies.push(Comment { author, text, date: now(), ..Default::default() });
-        Ok(())
-    })?;
-    ok()
+        c.replies.push(Comment { author, text, date: now(), id: id.clone(), mentions, ..Default::default() });
+        Ok(json!({"id": id}))
+    })
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
@@ -818,6 +879,46 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    fn comments(s: &Session) -> Vec<Comment> {
+        s.active().map(|d| d.doc.slides[0].comments.clone()).unwrap_or_default()
+    }
+
+    /// A comment keeps the people it mentions next to its text, each once, and only those its
+    /// text still shows as `@label`; it gets an id that a reply's differs from.
+    #[test]
+    fn a_comment_keeps_its_mentions_and_gets_an_id() {
+        let mut s = Session::with_new();
+        let ada = json!({"kind": "user", "id": "ada", "label": "Ada Lovelace"});
+        let gone = json!({"kind": "email", "id": "Gone@Example.org", "label": "gone@example.org"});
+        let v = s.execute("comment.add", &json!({"text": "@Ada Lovelace look", "mentions": [ada, ada, gone]})).unwrap();
+        let c = comments(&s);
+        assert_eq!(c[0].mentions.len(), 1, "{:?}", c[0].mentions);
+        assert_eq!(c[0].mentions[0].id, "ada");
+        assert!(deckcraft_model::is_comment_guid(&c[0].id), "{}", c[0].id);
+        assert_eq!(v["id"].as_str(), Some(c[0].id.as_str()), "the command answers with the id");
+        let bob = json!({"kind": "email", "id": "Bob@Example.org", "label": "Bob"});
+        let r = s.execute("comment.reply", &json!({"index": 0, "text": "@Bob see", "mentions": [bob]})).unwrap();
+        let c = comments(&s);
+        assert_eq!(c[0].replies[0].mentions[0].id, "bob@example.org", "an address is kept in lower case");
+        assert!(r["id"].as_str().is_some_and(|id| id != c[0].id), "the reply has its own id");
+    }
+
+    /// A window may choose the id (to follow the comment while a live room takes it); a taken or
+    /// malformed id, and a malformed mention, are refused with nothing changed.
+    #[test]
+    fn a_chosen_comment_id_is_kept_and_a_bad_one_refused() {
+        let mut s = Session::with_new();
+        let id = "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}";
+        s.execute("comment.add", &json!({"text": "first", "commentId": id})).unwrap();
+        assert_eq!(comments(&s)[0].id, id);
+        assert!(s.execute("comment.add", &json!({"text": "again", "commentId": id})).is_err(), "taken");
+        assert!(s.execute("comment.reply", &json!({"index": 0, "text": "r", "commentId": id})).is_err(), "taken by the thread");
+        assert!(s.execute("comment.add", &json!({"text": "x", "commentId": "c1"})).is_err(), "not a GUID");
+        assert!(s.execute("comment.add", &json!({"text": "@x", "mentions": [{"kind": "group", "id": "x", "label": "x"}]})).is_err());
+        assert!(s.execute("comment.add", &json!({"text": "@x", "mentions": [{"kind": "email", "id": "no-at", "label": "x"}]})).is_err());
+        assert_eq!(comments(&s).len(), 1, "nothing was added");
+    }
 
     #[test]
     fn previous_and_next_comment_walk_the_deck() {

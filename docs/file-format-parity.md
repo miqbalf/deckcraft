@@ -98,6 +98,7 @@ the round trip even though DeckCraft doesn't model it.
 | Animations: timing tree, build paragraphs, triggers, motion paths | yes (flattened to the Animation Pane list) | yes (rebuilt) | `every_animation_effect_survives`; repeat, triggers, bounce end and rewind kept |
 | Comments: legacy | yes | yes | |
 | Comments: modern threaded (`p188`) | yes | yes | Written next to the flattened legacy part; replies and resolved state round-trip (`threads_and_resolved_round_trip`) |
+| Comments: ids and @mentions | yes | yes | Own format (MN1): the text keeps `@label` for every reader; the comment's id is the `p188:cm`/`p188:reply` `id` GUID; the people mentioned go in that element's `extLst` under ext uri `{6B0C2A5E-3D9F-4E2B-8A71-2F4C9D1E7B30}` as `<cmn:mention id="nc:<uid>"|"mailto:<address>" label="…"/>` (namespace `urn:craft:comment-mentions:1`), which other readers skip. PowerPoint's own mention markup is not written or read (`mentions_and_comment_ids_round_trip`, `crates/pptx/src/mentions.rs`) |
 | Unknown slide-level elements (`graphicFrame` OLE, extensions, `mc:AlternateContent`) | kept | kept | Rendered as a labelled placeholder with the preview picture when present |
 | Embedded fonts | yes | yes | MicroType Express subsets kept, not drawn |
 | Tags (`p:custDataLst`) on the presentation, slides and shapes | yes | yes | Add-ins such as think-cell keep their identity; `tags_survive_round_trip` |

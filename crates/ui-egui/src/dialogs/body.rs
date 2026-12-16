@@ -357,12 +357,14 @@ fn dlg_close(app: &mut SlideApp, ui: &mut Ui, _d: &mut Dialog) -> bool {
 
 fn dlg_comment(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
     let mut v = d.get("text", "");
-    ui.add(egui::TextEdit::multiline(&mut v).hint_text("Comment").desired_rows(4).desired_width(320.0));
+    crate::app::mentions::mention_editor(app, ui, "new-comment", &mut v, true, "Comment", 320.0);
     d.fields.insert("text".into(), v.clone());
     let (ok, cancel) = buttons(ui, "Post");
     if ok && !v.trim().is_empty() {
-        run(app, "comment.add", json!({"text": v}));
+        app.post_comment("new-comment", "comment.add", json!({}), &v);
         app.ui.pane = Some("comments".into());
+    } else if cancel {
+        app.mentions.forget("new-comment");
     }
     ok || cancel
 }

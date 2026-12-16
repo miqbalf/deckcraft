@@ -4,6 +4,42 @@
 
 /// (English key, Indonesian).
 pub(super) const ID: &[(&str, &str)] = &[
+    // Comment @mentions (MN1, `crate::mentions`).
+    ("The mention could not be sent: {error}", "Sebutan tidak dapat dikirim: {error}"),
+    ("{name} can't open this file", "{name} tidak dapat membuka berkas ini"),
+    ("Share and mention", "Bagikan dan sebut"),
+    ("Cancel", "Batal"),
+    ("Shared with {name} and told them about your comment.", "Dibagikan kepada {name} dan mereka sudah diberi tahu tentang komentar Anda."),
+    ("Couldn't share with {name}: {error}", "Tidak dapat berbagi dengan {name}: {error}"),
+    ("can't open this file yet", "belum dapat membuka berkas ini"),
+    ("People to mention", "Orang yang dapat disebut"),
+    ("{name} was not told: {error}", "{name} tidak diberi tahu: {error}"),
+    ("mentions are turned off on this server", "sebutan dimatikan di server ini"),
+    ("the server did not accept the request", "server tidak menerima permintaan ini"),
+    ("you are not allowed to do that", "Anda tidak diizinkan melakukannya"),
+    ("the file was not found", "berkas tidak ditemukan"),
+    ("the server is busy, try again in a moment", "server sedang sibuk, coba lagi sebentar lagi"),
+    ("the server could not be reached", "server tidak dapat dihubungi"),
+    ("you are not allowed to share this file", "Anda tidak diizinkan membagikan berkas ini"),
+    ("sharing by email is turned off on this server", "berbagi lewat email dimatikan di server ini"),
+    ("the file could not be shared", "berkas tidak dapat dibagikan"),
+    ("the notification could not be delivered", "notifikasi tidak dapat dikirim"),
+    ("the email could not be sent", "email tidak dapat dikirim"),
+    (
+        "this server needs a password on email shares, so share it from the Share panel",
+        "server ini mewajibkan kata sandi untuk berbagi lewat email, jadi bagikan dari panel Bagikan",
+    ),
+    (
+        "they were already told about this file many times today, try again tomorrow",
+        "mereka sudah berkali-kali diberi tahu tentang berkas ini hari ini, coba lagi besok",
+    ),
+    ("your session ended, reload the page to sign in again", "sesi Anda berakhir, muat ulang halaman untuk masuk lagi"),
+    ("{name} was told in Nextcloud, but the email could not be sent.", "{name} sudah diberi tahu di Nextcloud, tetapi email tidak dapat dikirim."),
+    (
+        "Shared with {name} and told them in Nextcloud, but the email could not be sent.",
+        "Dibagikan kepada {name} dan mereka sudah diberi tahu di Nextcloud, tetapi email tidak dapat dikirim.",
+    ),
+    ("Shared with {name}, but they were not told: {error}", "Dibagikan kepada {name}, tetapi mereka tidak diberi tahu: {error}"),
     ("That change could not be made, try again.", "Perubahan itu tidak dapat dibuat, coba lagi."),
     ("That change is too large to make while others are editing.", "Perubahan itu terlalu besar untuk dibuat saat orang lain sedang menyunting."),
     (
@@ -56,13 +92,15 @@ mod tests {
     /// Every line a step shows has its Indonesian row, with the same placeholders.
     #[test]
     fn every_step_line_is_translated() {
-        let keys =
-            deckcraft_live::step::STEP_TEXTS.iter().chain([&deckcraft_live::NOT_YET_TEXT, &deckcraft_live::MEDIA_TEXT, &super::super::KEPT_TEXT]);
+        let keys = deckcraft_live::step::STEP_TEXTS
+            .iter()
+            .chain([&deckcraft_live::NOT_YET_TEXT, &deckcraft_live::MEDIA_TEXT, &super::super::KEPT_TEXT])
+            .chain(crate::mentions::MENTION_TEXTS);
         for k in keys {
             let row = ID.iter().find(|(e, _)| e == k);
             assert!(row.is_some(), "{k} has an Indonesian row");
             if let Some((e, t)) = row {
-                for ph in ["{name}", "{what}"] {
+                for ph in ["{name}", "{what}", "{error}"] {
                     assert_eq!(e.contains(ph), t.contains(ph), "{k}: {ph} kept");
                 }
             }

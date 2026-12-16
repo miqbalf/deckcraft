@@ -95,6 +95,13 @@ pub const UPDATE_BUDGET: usize = 640 * 1024;
 /// [`crate::extras::EXTRAS_FORMAT`] 1). 4: the seed gives a shape whose id an earlier slide
 /// already uses a fresh id ([`crate::seed::unique_shape_ids`]), so a file that numbers shapes per
 /// slide seeds every slide's shapes; a build before it seeds the same bytes to other entries.
+///
+/// Comment ids and @mentions (MN1) changed what a slide's comments value holds but did not raise
+/// it: the relay types `deckcraft/3` and `deckcraft/4` rooms only (room roots, the old-editor gate
+/// and the step-content check, collab-craft `shadow.rs`), so revision 5 would need a relay
+/// release. Builds with and without mentions are kept apart by the live build id instead
+/// (`DECKCRAFT_LIVE_BUILD`, prod `d1mn1` after `d1fix4`): the relay pins a room to the whole
+/// string, and the web build, the worker and the desktop release must all carry the new id.
 pub const SCHEMA_REV: u32 = 4;
 
 /// The literal start of this revision's schema string, `deckcraft/<SCHEMA_REV>_`. The release

@@ -213,4 +213,9 @@ pub struct Services {
     pub host_share: Option<HostShareFn>,
     /// Whether the framing page shares files itself ([`HostShares`]).
     pub host_shares: HostShares,
+    /// Web, framed by a page that takes comment @mentions: post a mention message to it
+    /// ([`crate::mentions`]).
+    pub host_mention: Option<crate::mentions::HostMentionFn>,
+    /// What that page said about mentions since the last frame.
+    pub host_mentions: crate::mentions::HostMentions,
 }

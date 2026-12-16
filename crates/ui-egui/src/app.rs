@@ -19,6 +19,7 @@ pub(crate) mod host_saves;
 mod ime;
 mod input;
 mod keys;
+pub(crate) mod mentions;
 mod playback;
 mod share;
 
@@ -116,6 +117,7 @@ impl SlideApp {
             host_file: None,
             share_routes: HashMap::new(),
             pending_host_saves: Vec::new(),
+            mentions: crate::mentions::Mentions::default(),
             host_fonts_coming: false,
             ime_tracker: egui::ime_context::ImeContextTracker::new(),
             ime_pending: None,
@@ -253,6 +255,7 @@ impl SlideApp {
             // window that starts hidden must still apply a file picked before its first UI pass.
             self.drain_inbox();
             self.poll_host_saves();
+            self.pump_mentions(ctx);
         }
         self.drain_screenshots();
         // `raw_input_hook` ran before this logic pass. This is normally a no-op now that

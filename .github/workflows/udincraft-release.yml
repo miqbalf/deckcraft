@@ -32,9 +32,9 @@ on:
         type: boolean
         default: false
       live_build:
-        description: "DECKCRAFT_LIVE_BUILD: the live build id of the web DeckCraft the desktop app must join (the relay refuses a different one). Default: the dev and prod web build 1705df33"
+        description: "DECKCRAFT_LIVE_BUILD: the live build id of the web DeckCraft the desktop app must join (the relay refuses a different one). Default: the prod web build d1mn1 (GO-MN, comment mentions; schema deckcraft/4_d1mn1)"
         type: string
-        default: "1705df33"
+        default: "d1mn1"
 
 permissions:
   contents: read
@@ -64,7 +64,7 @@ env:
   # deckcraft/2_* room and a D0 worker from a D1 room), then the web build, then this desktop
   # release. A D0 desktop (deckcraft/2_*) that opens a file before a D1 worker joins pins that room
   # to revision 2 until it closes.
-  DECKCRAFT_LIVE_BUILD: ${{ inputs.live_build || 'd1steps3' }}
+  DECKCRAFT_LIVE_BUILD: ${{ inputs.live_build || 'd1mn1' }}
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1

@@ -611,6 +611,154 @@ pub struct Comment {
     pub replies: Vec<Comment>,
     /// The shape the comment is attached to.
     pub shape: Option<ShapeId>,
+    /// The comment's own stable id (a `{GUID}` for comments DeckCraft adds or reads from a modern
+    /// comment part); empty for a comment that has none (a legacy-only file). Mentions are sent
+    /// once per id and person, and a page links to the comment by it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// The people the comment @mentions, kept next to the text: an edit of the `@label` text does
+    /// not change who was mentioned.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<Mention>,
+}
+
+/// Who a comment @mentions: a Nextcloud account or an email address. The text shows it as
+/// `@<label>`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mention {
+    pub kind: MentionKind,
+    /// The Nextcloud user id, or the lowercase address.
+    pub id: String,
+    /// The display name or address shown after `@`.
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MentionKind {
+    User,
+    Email,
+}
+
+impl Mention {
+    /// The longest id or label kept (a Nextcloud uid is at most 64, an address at most 254).
+    pub const MAX_ID: usize = 254;
+    pub const MAX_LABEL: usize = 128;
+    /// The most mentions one comment keeps.
+    pub const MAX_PER_COMMENT: usize = 20;
+
+    /// A mention with its id and label checked: a non-empty id and label within the limits, no
+    /// control characters, an email id with one `@` (lowercased). `None` otherwise.
+    #[must_use]
+    pub fn checked(kind: MentionKind, id: &str, label: &str) -> Option<Mention> {
+        let id = id.trim();
+        let label = label.trim();
+        let clean = |s: &str, max: usize| !s.is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control);
+        if !clean(id, Self::MAX_ID) || !clean(label, Self::MAX_LABEL) {
+            return None;
+        }
+        let id = match kind {
+            MentionKind::User => id.to_owned(),
+            MentionKind::Email => {
+                let id = id.to_lowercase();
+                let mut parts = id.split('@');
+                let ok = matches!((parts.next(), parts.next(), parts.next()), (Some(a), Some(b), None) if !a.is_empty() && !b.is_empty())
+                    && !id.chars().any(char::is_whitespace);
+                if !ok {
+                    return None;
+                }
+                id
+            }
+        };
+        Some(Mention { kind, id, label: label.to_owned() })
+    }
+
+    /// The id other office files carry: `nc:<uid>` for a Nextcloud user, `mailto:<address>`.
+    #[must_use]
+    pub fn file_id(&self) -> String {
+        match self.kind {
+            MentionKind::User => format!("nc:{}", self.id),
+            MentionKind::Email => format!("mailto:{}", self.id),
+        }
+    }
+
+    /// The mentions a comment with `text` keeps of `list`: each person once, only while the text
+    /// still shows them as `@<label>`, at most [`Self::MAX_PER_COMMENT`].
+    #[must_use]
+    pub fn kept_in(text: &str, list: &[Mention]) -> Vec<Mention> {
+        let mut out: Vec<Mention> = vec![];
+        for m in list {
+            if out.len() >= Self::MAX_PER_COMMENT {
+                break;
+            }
+            if text.contains(&format!("@{}", m.label)) && !out.iter().any(|o| o.kind == m.kind && o.id == m.id) {
+                out.push(m.clone());
+            }
+        }
+        out
+    }
+
+    /// The mention a file's id names ([`Self::file_id`]), with its label.
+    #[must_use]
+    pub fn from_file_id(file_id: &str, label: &str) -> Option<Mention> {
+        if let Some(uid) = file_id.strip_prefix("nc:") {
+            Mention::checked(MentionKind::User, uid, label)
+        } else if let Some(addr) = file_id.strip_prefix("mailto:") {
+            Mention::checked(MentionKind::Email, addr, label)
+        } else {
+            None
+        }
+    }
+}
+
+impl Comment {
+    /// This comment and its replies, depth first.
+    pub fn walk<'a>(&'a self, f: &mut dyn FnMut(&'a Comment)) {
+        fn rec<'a>(c: &'a Comment, f: &mut dyn FnMut(&'a Comment), depth: usize) {
+            f(c);
+            if depth < 8 {
+                for r in &c.replies {
+                    rec(r, f, depth + 1);
+                }
+            }
+        }
+        rec(self, f, 0);
+    }
+}
+
+/// Whether `id` is a `{GUID}` (8-4-4-4-12 hex digits in braces): the comment ids DeckCraft makes
+/// and a modern comment part keeps.
+#[must_use]
+pub fn is_comment_guid(id: &str) -> bool {
+    let Some(inner) = id.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else { return false };
+    let mut groups = inner.split('-');
+    let ok = [8, 4, 4, 4, 12].iter().all(|n| groups.next().is_some_and(|g| g.len() == *n && g.bytes().all(|b| b.is_ascii_hexdigit())));
+    ok && groups.next().is_none()
+}
+
+/// Where the comment with id `id` is: the slide index, the thread index on it, and whether it is a
+/// reply of that thread. `None` for an empty id or one no comment has.
+#[must_use]
+pub fn find_comment(slides: &[Arc<Slide>], id: &str) -> Option<(usize, usize, bool)> {
+    if id.is_empty() {
+        return None;
+    }
+    for (si, s) in slides.iter().enumerate() {
+        for (ti, c) in s.comments.iter().enumerate() {
+            if c.id == id {
+                return Some((si, ti, false));
+            }
+            let mut found = false;
+            for r in &c.replies {
+                r.walk(&mut |x| found |= x.id == id);
+            }
+            if found {
+                return Some((si, ti, true));
+            }
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
