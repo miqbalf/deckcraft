@@ -10,6 +10,11 @@
 //! edit live), and later when the relay refuses the link, or has not joined it within
 //! [`JOIN_WITHIN`], before it was ever live. A link that was live once and drops is not a
 //! fallback: it reconnects. The ticket is never logged.
+//!
+//! A refusal because the room edits with another build ([`craft_collab::REFUSED_SCHEMA`]) is never
+//! a fallback: others edit the file live right now, so a copy edited here would fall behind them
+//! and be uploaded next to the room. The window stays on the room, read-only, joins no more, and
+//! says [`NEWER_BUILD_TEXT`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,14 +32,19 @@ use deckcraft_ui_egui::live::{renewing, tr};
 /// How long the relay may take to join the first link before the window falls back.
 pub const JOIN_WITHIN: Duration = Duration::from_secs(30);
 
+/// Said, and kept on the status line, when the relay refused the join because the room edits
+/// with another build ([`craft_collab::REFUSED_SCHEMA`]): the presentation stays read-only on the
+/// room, and the window never falls back to the copy, which would be edited next to the live room.
+pub const NEWER_BUILD_TEXT: &str = "This file is being edited live with a newer version. Update udinCraft, then reopen the file.";
+
 /// Said (as the fallback reason) when the file argument is not the room's base file.
 const BASE_CHANGED: &str = "The file changed since the live session was opened.";
 
 /// The window's live session from the launcher: the runtime its links run on, the watch on the
 /// session file, and what a fallback needs.
 pub struct DesktopLive {
-    /// Dropped last (after the window), so the links end with it.
-    _runtime: tokio::runtime::Runtime,
+    /// Dropped last (after the window), so the links end with it (none for a test's hub).
+    _runtime: Option<tokio::runtime::Runtime>,
     watch: Watch,
     next_check: Instant,
     session: PathBuf,
@@ -99,7 +109,7 @@ struct NotStarted {
 fn start(app: &mut SlideApp, session: &Path, file: &str) -> Result<DesktopLive, NotStarted> {
     let not = |e: &dyn std::fmt::Display| NotStarted { why: tr(&e.to_string()).to_owned(), opened: false };
     let s = desktop::read(session).map_err(|e| not(&e))?;
-    let sha = s.base_sha256.ok_or(SessionError::NoBaseHash).map_err(|e| not(&e))?;
+    s.base_sha256.ok_or(SessionError::NoBaseHash).map_err(|e| not(&e))?;
     let relay = s.relay_endpoint().map_err(|e| not(&e))?;
     let bytes = std::fs::read(file).map_err(|e| not(&e))?;
     let runtime =
@@ -109,8 +119,22 @@ fn start(app: &mut SlideApp, session: &Path, file: &str) -> Result<DesktopLive, 
     // A renewed ticket opens a second link that takes over once it has joined (as the web app's).
     let handle = runtime.handle().clone();
     let hub = renewing(hub, move |r: &craft_collab::Reopen<'_>| Ok(LazyHub::connect(&handle, &relay, r.ticket, r.applied, &schema)));
+    start_on(app, session, file, &s, &bytes, hub, Some(runtime))
+}
+
+/// [`start`] over `hub`, with the session file `s` read (it names the base's checksum) and
+/// `bytes` the working copy's (`runtime` runs the hub, when it needs one).
+fn start_on(
+    app: &mut SlideApp,
+    session: &Path,
+    file: &str,
+    s: &desktop::SessionFile,
+    bytes: &[u8],
+    hub: deckcraft_ui_egui::live::BoxHub,
+    runtime: Option<tokio::runtime::Runtime>,
+) -> Result<DesktopLive, NotStarted> {
     let name = Path::new(file).file_name().map_or_else(|| file.to_owned(), |n| n.to_string_lossy().into_owned());
-    let base = BaseFile { bytes: &bytes, name: &name, expected_sha256: Some(sha) };
+    let base = BaseFile { bytes, name: &name, expected_sha256: s.base_sha256 };
     let uid = s.uid().unwrap_or_else(|| "user".to_owned());
     match DeckLive::start(hub, &s.doc(), &base, s.access(), &uid, &mut app.session) {
         Ok(mut live) => {
@@ -127,7 +151,7 @@ fn start(app: &mut SlideApp, session: &Path, file: &str) -> Result<DesktopLive, 
             let now = Instant::now();
             Ok(DesktopLive {
                 _runtime: runtime,
-                watch: Watch::new(session, &s),
+                watch: Watch::new(session, s),
                 next_check: now,
                 session: session.to_owned(),
                 file: file.to_owned(),
@@ -145,6 +169,13 @@ fn start(app: &mut SlideApp, session: &Path, file: &str) -> Result<DesktopLive, 
             Err(NotStarted { why, opened })
         }
     }
+}
+
+/// Whether the relay refused the link because the room edits with another build of DeckCraft.
+fn refused_by_another_build(app: &SlideApp) -> bool {
+    app.live.as_ref().is_some_and(|lu| {
+        matches!(lu.live().status(), LiveStatus::Refused(_)) && lu.live().core().refused_code() == Some(craft_collab::REFUSED_SCHEMA)
+    })
 }
 
 /// The presentation of `uid` (or the active one) becomes the working copy's, saved as it is: Save
@@ -180,6 +211,10 @@ impl DesktopLive {
     /// second link with it), and a session moved to another room ends this one.
     pub fn tick(&mut self, app: &mut SlideApp) {
         if self.done {
+            return;
+        }
+        if refused_by_another_build(app) {
+            self.stay_read_only(app);
             return;
         }
         let now = Instant::now();
@@ -231,6 +266,20 @@ impl DesktopLive {
         };
         self.fall_back(app, tr(reason));
         true
+    }
+
+    /// The room edits with another build: as the web app does, the presentation stays on the room
+    /// with editing off and the room's Save (which writes no file), and the window neither falls
+    /// back to the copy (it would be edited next to the live room, and the launcher would upload
+    /// it) nor joins again (a later ticket would only be refused, or start a new room from this
+    /// window's older copy). Says [`NEWER_BUILD_TEXT`], and keeps it on the status line.
+    fn stay_read_only(&mut self, app: &mut SlideApp) {
+        self.done = true;
+        log::warn!("live: the room edits with another build; the presentation stays read-only");
+        if let Some(lu) = app.live.as_mut() {
+            lu.set_refused_note(NEWER_BUILD_TEXT);
+        }
+        tell(app, tr(NEWER_BUILD_TEXT));
     }
 
     /// The window leaves the room that never joined and keeps the presentation for one person,
@@ -295,6 +344,50 @@ mod tests {
         assert_eq!(files, ["other.pptx".to_owned()], "the base is opened here, the rest by the caller");
         assert!(reason(&session).is_some_and(|r| !r.is_empty()));
         assert!(edits_the_working_copy(&app, &file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_room_of_another_build_keeps_the_presentation_read_only_and_never_falls_back_to_the_copy() {
+        use craft_live::testing::MemRelay;
+        let (dir, session, file) = setup("schema", None);
+        let before = std::fs::read(&file).unwrap();
+        let s = desktop::read(Path::new(&session)).unwrap();
+        let relay = MemRelay::new();
+        let hub = relay.connect("alice", "Alice", true);
+        let mut app = SlideApp::new(Session::new(), Services::default());
+        let boxed = deckcraft_ui_egui::live::BoxHub(Box::new(hub.clone()));
+        let mut live = start_on(&mut app, Path::new(&session), &file, &s, &before, boxed, None).map_err(|e| e.why).expect("the session starts");
+        // The relay refuses the join and closes the link, as it does for a room of another build.
+        relay.drop_link(&hub);
+        relay.refuse(
+            &hub,
+            craft_collab::REFUSED_SCHEMA,
+            "this file is being edited live by another app or version (deckcraft/4_x9); reopen it once that session has ended",
+        );
+        relay.drop_link_after_read(&hub);
+        let ctx = egui::Context::default();
+        app.logic(&ctx);
+        live.tick(&mut app);
+        app.logic(&ctx);
+        live.started_long_ago();
+        live.tick(&mut app);
+        assert_eq!(reason(&session), None, "the launcher is never told to upload the copy");
+        let lu = app.live.as_ref().expect("the window stays on the room, not on a copy of its own");
+        assert!(matches!(lu.live().status(), LiveStatus::Refused(_)), "{:?}", lu.live().status());
+        assert_eq!(lu.status_line().0, NEWER_BUILD_TEXT, "the status line says what to do");
+        assert!(app.live_saved_by_room, "Save writes no file");
+        assert!(app.session.active().is_some_and(|d| d.path.as_deref() != Some(file.as_str())), "the copy is not the document's file");
+        assert!(app.run("slide.new", serde_json::json!({})).is_err(), "no edits");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "the working copy is untouched");
+        // A fresh ticket from the launcher is not handed on: the window does not join again.
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&session).unwrap()).unwrap();
+        v["ticket"] = serde_json::json!("e30.later");
+        std::fs::write(&session, serde_json::to_vec(&v).unwrap()).unwrap();
+        std::thread::sleep(Duration::from_millis(desktop::WATCH_EVERY_MS + 50));
+        live.tick(&mut app);
+        assert_eq!(relay.tokens(&hub), Vec::<String>::new(), "no reconnect with the new ticket");
+        assert_eq!(reason(&session), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

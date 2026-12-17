@@ -278,6 +278,9 @@ pub struct LiveUi {
     /// When the current pause began, and when this window's own step began (the live clock, ms).
     pause_since: Option<f64>,
     own_since: Option<f64>,
+    /// What the status line says for a refused link instead of the relay's words, as the host set
+    /// it ([`LiveUi::set_refused_note`]).
+    refused_note: Option<&'static str>,
 }
 
 impl LiveUi {
@@ -296,7 +299,14 @@ impl LiveUi {
             announce: None,
             pause_since: None,
             own_since: None,
+            refused_note: None,
         }
+    }
+
+    /// The status line while the link is refused, in place of the relay's words: the host knows
+    /// what the person can do about it (the desktop: update the app). English; shown translated.
+    pub fn set_refused_note(&mut self, note: &'static str) {
+        self.refused_note = Some(note);
     }
 
     #[must_use]
@@ -472,7 +482,8 @@ impl LiveUi {
             LiveStatus::Live { .. } => (tr(LIVE_TEXT).to_owned(), None),
             LiveStatus::ReadOnly => (tr(VIEWING_TEXT).to_owned(), Some(tr(deckcraft_live::READ_ONLY_TEXT).to_owned())),
             LiveStatus::Reconnecting => (tr(deckcraft_live::PAUSED_TEXT).to_owned(), None),
-            LiveStatus::Refused(why) | LiveStatus::Broken(why) => (tr(why).to_owned(), None),
+            LiveStatus::Refused(why) => (tr(self.refused_note.unwrap_or(why)).to_owned(), None),
+            LiveStatus::Broken(why) => (tr(why).to_owned(), None),
         }
     }
 
