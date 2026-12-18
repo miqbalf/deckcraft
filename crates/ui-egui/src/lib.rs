@@ -41,6 +41,7 @@ pub mod eyedropper;
 pub mod icons;
 pub mod live;
 pub mod media;
+pub mod mention_wire;
 pub mod mentions;
 pub mod menus;
 pub mod opening;
