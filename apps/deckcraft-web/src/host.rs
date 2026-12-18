@@ -42,7 +42,7 @@
 //!   comment opens a picker fed by `deckcraft:mention-search`, and a posted comment's people go
 //!   out in `deckcraft:mention-send` (and `deckcraft:mention-share` after **Share and mention**);
 //!   `focusComment: "c:<comment id>"` opens that comment. The listener and the messages are
-//!   [`crate::mentions`] and [`crate::mention_msg`]; the state is `deckcraft_ui_egui::mentions`.
+//!   [`crate::mentions`] and `deckcraft_ui_egui::mention_wire`; the state is `deckcraft_ui_egui::mentions`.
 //! - `deckcraft:fonts { fonts: [{name, url}] }` (from the host): each same-origin font file is
 //!   fetched and installed like a font the user added; the missing-font notice waits for them.
 //! - `deckcraft:dirty` whenever unsaved changes appear or go away, `deckcraft:failed` when the

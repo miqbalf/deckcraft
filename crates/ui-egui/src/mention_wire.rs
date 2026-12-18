@@ -1,9 +1,11 @@
 //! The `deckcraft:` mention messages as JSON (craft_office's MN1 contract): what the page sends is
 //! checked field by field, and what the app sends is built as the page reads it. Pure, so it runs
-//! natively; `mentions` (wasm) does the posting.
+//! natively. The web shell (`deckcraft-web`'s `mentions`) posts them to the framing page; the
+//! desktop app (`apps/deckcraft`'s `mention_net`) reads its HTTP answers through [`parse`] too, so
+//! both read the server's answers the same way.
 
-use deckcraft_engine::model::{Mention, MentionKind};
-use deckcraft_ui_egui::mentions::{MAX_PEOPLE, MAX_QUERY_CHARS, MentionIn, MentionOut, Note, Person};
+use crate::mentions::{MAX_PEOPLE, MAX_QUERY_CHARS, MentionIn, MentionOut, Note, Person};
+use deckcraft_model::{Mention, MentionKind};
 use serde_json::{Value, json};
 
 /// The longest `focusComment` anchor taken.

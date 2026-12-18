@@ -14,8 +14,9 @@
 //! - `focusComment` in the `host` message opens the comments pane at that comment once the
 //!   presentation that holds it is open.
 //!
-//! What goes over the page bridge is built and read by the web shell (`deckcraft-web`'s
-//! `mention_msg`); this module keeps the state, which is plain data so it is tested natively.
+//! What goes over the page bridge is built and read by [`crate::mention_wire`] (the web shell posts
+//! it; the desktop app reads its HTTP answers with it); this module keeps the state, which is
+//! plain data so it is tested natively.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};

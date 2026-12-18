@@ -27,6 +27,7 @@ mod display;
 mod graphics;
 mod live_session;
 mod logging;
+mod mention_net;
 #[cfg(not(target_arch = "wasm32"))]
 mod pasteboard;
 
@@ -40,6 +41,8 @@ struct App {
     events: fmv_macos_events::Inbox,
     /// The live session the launcher started this window for (`--live-session`).
     live: Option<live_session::DesktopLive>,
+    /// Comment @mentions over the launcher's assist token, in a live session.
+    mentions: Option<mention_net::MentionNet>,
 }
 
 impl eframe::App for App {
@@ -48,6 +51,9 @@ impl eframe::App for App {
         apple_events::poll(&self.events, &mut self.app, ctx);
         if let Some(live) = self.live.as_mut() {
             live.tick(&mut self.app);
+        }
+        if let Some(mentions) = self.mentions.as_mut() {
+            mentions.frame(self.app.live.is_some(), std::time::Instant::now());
         }
         self.app.logic(ctx);
     }
@@ -341,6 +347,13 @@ fn main() -> eframe::Result {
             // it tells the launcher (which then uploads the saves) and opens the file for one person.
             let mut files = files;
             let live = live_session.as_deref().and_then(|session| live_session::open(&mut app, session, &mut files));
+            // Comment @mentions: with the launcher's assist token from the same session file.
+            let mentions = live.as_ref().and(live_session.as_deref()).map(|session| {
+                let deliver = mention_net::deliver_to(app.services.host_mentions.clone(), cc.egui_ctx.clone());
+                let net = mention_net::MentionNet::new(std::path::Path::new(session), mention_net::ureq_http(), deliver);
+                app.services.host_mention = Some(net.host());
+                net
+            });
             // A .ppsx opened last starts its slide show (#862).
             for (f, e) in app.open_from_system(&files) {
                 log::error!("{f}: {e}");
@@ -353,6 +366,7 @@ fn main() -> eframe::Result {
                 #[cfg(target_os = "macos")]
                 events: apple_events.connect(&cc.egui_ctx),
                 live,
+                mentions,
             }))
         }),
     )
@@ -372,6 +386,7 @@ mod tests {
                 #[cfg(target_os = "macos")]
                 events: fmv_macos_events::Inbox::default(),
                 live: None,
+                mentions: None,
             };
             println!("calling on_exit");
             eframe::App::on_exit(&mut app);

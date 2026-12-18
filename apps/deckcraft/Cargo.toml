@@ -39,6 +39,9 @@ rfd = { workspace = true }
 arboard = { workspace = true, features = ["image-data"] }
 image = { workspace = true }
 cpal = "0.16"
+# Comment @mentions over craft_office's token routes (`mention_net`), as deckcraft-live's blob
+# client: the same features, already in Cargo.lock.
+ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # The live-session tests join craft-live's in-memory relay.

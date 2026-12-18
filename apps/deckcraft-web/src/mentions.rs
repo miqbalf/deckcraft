@@ -6,7 +6,7 @@ use deckcraft_ui_egui::mentions::{HostMentionFn, HostMentions, MentionOut};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::closure::Closure;
 
-use crate::mention_msg::{build, parse, wants};
+use deckcraft_ui_egui::mention_wire::{build, parse, wants};
 
 /// The poster to the framing parent, with its answers delivered to `inbox` (and `ctx` woken), or
 /// `None` on an unframed page or a parent on another origin.
