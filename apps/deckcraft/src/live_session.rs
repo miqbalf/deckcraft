@@ -70,6 +70,8 @@ pub fn open(app: &mut SlideApp, session: &str, files: &mut Vec<String>) -> Optio
     match start(app, session, &base) {
         Ok(live) => {
             files.remove(0);
+            let uid = app.live.as_ref().map(|lu| lu.live().doc());
+            share_launcher_file(app, session, uid, &base);
             Some(live)
         }
         Err(NotStarted { why, opened }) => {
@@ -83,9 +85,21 @@ pub fn open(app: &mut SlideApp, session: &str, files: &mut Vec<String>) -> Optio
                 }
             }
             take_over_file(app, None, &base);
+            let uid = app.session.active().map(|d| d.uid);
+            share_launcher_file(app, session, uid, &base);
             tell(app, &not_shared_line(&why));
             None
         }
+    }
+}
+
+/// Share for presentation `uid`, the launcher's file (live, or its working copy `file`), opens
+/// that Nextcloud file's sharing, as the session file names it (`craft_share::live_route`). Any
+/// other presentation keeps the synced-folder lookup. Without a usable session, nothing changes.
+fn share_launcher_file(app: &mut SlideApp, session: &Path, uid: Option<u64>, file: &str) {
+    match (uid, craft_share::live_route(session)) {
+        (Some(uid), Some(route)) => app.share_launcher_file(uid, file, route),
+        _ => log::warn!("Share: the live session names no Nextcloud file; the synced-folder lookup applies"),
     }
 }
 
@@ -318,7 +332,7 @@ mod tests {
         let hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
         // Nothing listens on port 9 here: the relay is never reached.
         let session = serde_json::json!({"v": 1, "server": "http://127.0.0.1:9", "ticket": "e30.sig", "relayUrl": "/craft",
-            "room": "inst:7:g", "base": {"sha256": hex}});
+            "room": "inst:7:g", "base": {"sha256": hex}, "fileId": 42, "path": "/Talks/Deck.pptx"});
         let path = dir.join("s.json");
         std::fs::write(&path, serde_json::to_vec(&session).unwrap()).unwrap();
         (dir, path.to_string_lossy().into_owned(), file.to_string_lossy().into_owned())
@@ -333,6 +347,60 @@ mod tests {
     /// The working copy is the open presentation's file, saved, and Save writes it.
     fn edits_the_working_copy(app: &SlideApp, file: &str) -> bool {
         app.live.is_none() && !app.live_saved_by_room && app.session.active().is_some_and(|d| d.path.as_deref() == Some(file) && !d.is_dirty())
+    }
+
+    /// The launcher's file on the session's server: Share opens its Nextcloud sharing.
+    fn launcher_share_url() -> String {
+        craft_share::file_sharing_url("http://127.0.0.1:9", 42, "/Talks/Deck.pptx")
+    }
+
+    /// What `file.share` opens in the browser for the active presentation (none: the message).
+    fn shared_url(app: &mut SlideApp) -> Option<String> {
+        let r = app.run("file.share", serde_json::json!({})).unwrap();
+        r["url"].as_str().map(str::to_owned)
+    }
+
+    /// Desktop Share as `main` wires it: the synced-folder lookup.
+    fn desktop_services() -> Services {
+        Services { share_route: Some(Box::new(craft_share::desktop_route)), ..Default::default() }
+    }
+
+    #[test]
+    fn share_of_the_live_file_opens_its_nextcloud_sharing_and_not_for_another_presentation() {
+        let (dir, session, file) = setup("share-live", None);
+        let mut app = SlideApp::new(Session::new(), desktop_services());
+        let mut files = vec![file.clone()];
+        let _live = open(&mut app, &session, &mut files).expect("the session starts");
+        assert!(app.live.is_some());
+        assert_eq!(shared_url(&mut app), Some(launcher_share_url()), "the launcher's live file");
+        // A second presentation in the same window is not the launcher's file.
+        app.session.execute("file.new", &serde_json::json!({})).unwrap();
+        assert_eq!(shared_url(&mut app), None, "another presentation keeps the desktop lookup");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn share_of_the_working_copy_after_a_fallback_opens_its_nextcloud_sharing() {
+        let (dir, session, file) = setup("share-fallback", Some([7; 32]));
+        let mut app = SlideApp::new(Session::new(), desktop_services());
+        let mut files = vec![file.clone()];
+        assert!(open(&mut app, &session, &mut files).is_none());
+        assert!(edits_the_working_copy(&app, &file));
+        assert_eq!(shared_url(&mut app), Some(launcher_share_url()), "the working copy the launcher uploads");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn share_after_the_relay_never_joined_still_opens_the_files_sharing() {
+        let (dir, session, file) = setup("share-unreachable", None);
+        let mut app = SlideApp::new(Session::new(), desktop_services());
+        let mut files = vec![file.clone()];
+        let mut live = open(&mut app, &session, &mut files).expect("the session starts");
+        live.started_long_ago();
+        live.tick(&mut app);
+        assert!(edits_the_working_copy(&app, &file));
+        assert_eq!(shared_url(&mut app), Some(launcher_share_url()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -132,7 +132,8 @@ fn services(native_wayland: bool) -> Services {
     let pasteboard = !native_wayland;
     Services {
         // Share: a presentation in a folder the Nextcloud desktop client syncs opens Nextcloud's
-        // sharing in the browser; any other file says "No Nextcloud connected".
+        // sharing in the browser; any other file says "No Nextcloud connected". The launcher's
+        // file (`--live-session`) is bound to its own route in `live_session` (`live_route`).
         share_route: Some(Box::new(craft_share::desktop_route)),
         pick_open: Some(Box::new(|purpose: &str| {
             let d = rfd::FileDialog::new();

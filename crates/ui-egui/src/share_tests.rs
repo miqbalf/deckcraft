@@ -241,3 +241,95 @@ fn the_title_bar_share_button_runs_share() {
     // The message is drawn where the user is looking.
     assert!(harness.query_by_label_contains(NO_NEXTCLOUD).is_some(), "the toast shows the message");
 }
+
+// --- The launcher's file (udinCraft `--live-session`) -----------------------------------------
+
+/// The launcher's working copy of a Nextcloud file: under the launcher's own folder, outside every
+/// synced folder. Fake values only.
+const WORKING_COPY: &str = "/home/someone/.cache/udincraft/live/7/Deck.pptx";
+
+fn launcher_route() -> ShareRoute {
+    ShareRoute::NextcloudFile { server: SERVER.into(), file_id: 42, remote_path: "/Talks/Deck.pptx".into() }
+}
+
+fn launcher_url() -> String {
+    craft_share::file_sharing_url(SERVER, 42, "/Talks/Deck.pptx")
+}
+
+/// A desktop window whose active presentation is the launcher's file, edited live (no path of its
+/// own: the room saves it).
+fn launcher_window(spies: &Spies) -> (SlideApp, u64) {
+    let mut app = SlideApp::new(Session::with_new(), services(spies, true, false, false));
+    let uid = app.session.active().unwrap().uid;
+    app.share_launcher_file(uid, WORKING_COPY, launcher_route());
+    (app, uid)
+}
+
+/// The launcher's live file: Share opens that Nextcloud file's own sharing in the browser, where
+/// the synced-folder lookup knows nothing of it.
+#[test]
+fn share_of_the_launchers_live_file_opens_its_nextcloud_sharing() {
+    let spies = Spies::default();
+    let (mut app, _) = launcher_window(&spies);
+    let r = app.run("file.share", json!({})).unwrap();
+    assert_eq!(app.pending_urls(), std::slice::from_ref(&launcher_url()), "{r}");
+    assert_eq!(r["route"], "nextcloudFile");
+    assert_eq!(r["url"], launcher_url());
+    assert!(app.toast.is_none(), "no \"No Nextcloud connected\" for the launcher's file");
+    assert_eq!(spies.exported.get(), 0, "Share is not an export");
+}
+
+/// After a fallback the presentation's file is the working copy, which the launcher uploads: it
+/// is still the launcher's Nextcloud file.
+#[test]
+fn share_of_the_launchers_working_copy_opens_its_nextcloud_sharing() {
+    let spies = Spies::default();
+    let (mut app, _) = launcher_window(&spies);
+    with_path(&mut app, WORKING_COPY);
+    let r = app.run("file.share", json!({})).unwrap();
+    assert_eq!(app.pending_urls(), std::slice::from_ref(&launcher_url()), "{r}");
+}
+
+/// Another presentation open in the same window is not the launcher's file: it keeps the
+/// synced-folder lookup (its own Nextcloud sharing, or the message).
+#[test]
+fn a_second_presentation_does_not_get_the_launchers_route() {
+    let spies = Spies::default();
+    let (mut app, uid) = launcher_window(&spies);
+    app.session.execute("file.new", &json!({})).unwrap();
+    assert_ne!(app.session.active().unwrap().uid, uid, "the new presentation is shown");
+    let r = app.run("file.share", json!({})).unwrap();
+    assert_eq!(r["message"], NO_NEXTCLOUD, "an unsaved second presentation");
+    assert_only_the_message(&app, &spies, "a second presentation");
+
+    app.toast = None;
+    with_path(&mut app, &format!("{SYNCED}Other.pptx"));
+    let r = app.run("file.share", json!({})).unwrap();
+    assert_eq!(r["url"], craft_share::sharing_url(SERVER, "/Other.pptx"), "a synced second presentation keeps its own route");
+}
+
+/// Saved under another name (Save As), the presentation is no longer the launcher's file.
+#[test]
+fn the_launchers_route_ends_when_the_presentation_is_saved_elsewhere() {
+    let spies = Spies::default();
+    let (mut app, _) = launcher_window(&spies);
+    with_path(&mut app, "/home/someone/Documents/Deck copy.pptx");
+    let r = app.run("file.share", json!({})).unwrap();
+    assert_eq!(r["message"], NO_NEXTCLOUD, "{r}");
+    assert_only_the_message(&app, &spies, "saved outside the launcher's copy");
+    app.toast = None;
+    with_path(&mut app, &format!("{SYNCED}Deck copy.pptx"));
+    let r = app.run("file.share", json!({})).unwrap();
+    assert_eq!(r["url"], craft_share::sharing_url(SERVER, "/Deck copy.pptx"), "saved into a synced folder: that folder's sharing");
+}
+
+/// The desktop lookup may itself answer with a launcher file's route: it is kept, not turned into
+/// the message.
+#[test]
+fn a_file_route_from_the_desktop_lookup_is_used() {
+    let services = Services { share_route: Some(Box::new(|_: &std::path::Path| launcher_route())), ..Default::default() };
+    let mut app = SlideApp::new(Session::with_new(), services);
+    with_path(&mut app, WORKING_COPY);
+    let r = app.run("file.share", json!({})).unwrap();
+    assert_eq!(app.pending_urls(), std::slice::from_ref(&launcher_url()), "{r}");
+}
