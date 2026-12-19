@@ -41,6 +41,19 @@ fn the_query_is_the_text_after_an_at_at_a_word_start() {
     assert_eq!(active_query("@Ada Lovelace p", 15, &["Ada Lovelace".into()]), None, "a chosen person is not searched again");
 }
 
+/// An address typed after `@` stays one query to its end, so the page can offer the address
+/// (it does only for a whole address); a plain address in the text still opens nothing.
+#[test]
+fn an_address_after_an_at_is_one_query() {
+    let text = "Hi @sweeping.speed@gmail.com";
+    assert_eq!(active_query(text, text.chars().count(), &[]), Some((3, "sweeping.speed@gmail.com".into())));
+    assert_eq!(active_query("@bob@", 5, &[]), Some((0, "bob@".into())), "the list stays open while the domain is typed");
+    assert_eq!(active_query("mail bob@x.org", 14, &[]), None, "an address without a leading @");
+    assert_eq!(active_query("@bob@x@y", 8, &[]), None, "two more @ is no address");
+    assert_eq!(active_query("@bob@x y", 8, &[]), None, "an address has no space");
+    assert_eq!(active_query("@@x", 3, &[]), None);
+}
+
 #[test]
 fn the_picker_asks_the_page_once_typing_pauses_and_keeps_only_the_newest_answer() {
     let mut m = on();
