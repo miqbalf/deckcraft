@@ -186,6 +186,20 @@ fn a_failed_send_can_go_out_again() {
     assert_eq!(m.due_sends(&|_, _| true, 3.0).len(), 1);
 }
 
+/// The desktop host refuses a send it has no token for with `signed_out`: the line names the
+/// launcher, while the web app's `session_expired` keeps its page wording.
+#[test]
+fn a_send_refused_for_signing_out_on_the_desktop_names_the_launcher() {
+    let mut m = on();
+    m.posted(1, C1, "@Ada", vec![person("ada", "Ada", true).mention], 0.0);
+    let sent = m.due_sends(&|_, _| true, 1.0);
+    let Some(out) = sent.first() else { panic!("sent") };
+    m.not_posted(out, "signed_out");
+    let line = m.notices.first().cloned().unwrap_or_default();
+    assert!(line.contains("udinCraft Launcher") && !line.contains("page"), "{:?}", m.notices);
+    assert!(error_text("session_expired").contains("reload the page"), "the web app's wording stays");
+}
+
 #[test]
 fn the_page_can_ask_to_open_a_comment_once_per_value() {
     let mut m = Mentions::default();

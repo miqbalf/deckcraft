@@ -99,7 +99,7 @@ fn share_and_mention_goes_to_the_share_route_and_keeps_the_servers_reasons() {
 #[test]
 fn failures_read_as_the_page_reads_them() {
     for (status, code) in
-        [(400, "bad_request"), (401, "session_expired"), (403, "forbidden"), (404, "not_found"), (429, "busy"), (500, "unavailable")]
+        [(400, "bad_request"), (401, "signed_out"), (412, "signed_out"), (403, "forbidden"), (404, "not_found"), (429, "busy"), (500, "unavailable")]
     {
         let (http, _) = fake(Ok((status, "")));
         let answer = ask(&http, &creds(), &send(1));
@@ -195,6 +195,17 @@ fn mentions_are_on_only_while_live_with_a_token() {
     assert_eq!(host_says(&r.take()), Some(false), "the presentation left the room");
 }
 
+/// A desktop window has no page to reload: every failure its host can give reads without one.
+#[test]
+fn no_desktop_failure_tells_the_user_to_reload_a_page() {
+    for status in [400, 401, 403, 404, 412, 429, 500, 503] {
+        let text = deckcraft_ui_egui::mentions::error_text(error_code(status));
+        assert!(!text.contains("page"), "{status}: {text}");
+    }
+    let signed_out = deckcraft_ui_egui::mentions::error_text(error_code(401));
+    assert!(signed_out.contains("udinCraft Launcher"), "a refused token sends the user to the launcher: {signed_out}");
+}
+
 #[test]
 fn the_host_answers_off_the_ui_thread_and_a_refused_token_turns_mentions_off_until_a_new_one() {
     let (http, seen) = fake(Ok((401, "")));
@@ -204,12 +215,12 @@ fn the_host_answers_off_the_ui_thread_and_a_refused_token_turns_mentions_off_unt
     r.take();
     let mut post = r.net.host();
     post(&send(1)).expect("handed to a request thread");
-    assert!(matches!(r.wait(), MentionIn::SendFailed { ref error, .. } if error == "session_expired"));
+    assert!(matches!(r.wait(), MentionIn::SendFailed { ref error, .. } if error == "signed_out"));
     assert_eq!(seen.lock().unwrap().len(), 1);
     r.net.read_soon();
     r.net.frame(true, Instant::now());
     assert_eq!(host_says(&r.take()), Some(false), "the refused token is not used again");
-    assert_eq!(post(&send(1)), Err("session_expired".to_owned()), "nothing is sent without a token");
+    assert_eq!(post(&send(1)), Err("signed_out".to_owned()), "nothing is sent without a token");
     r.write("tok-456");
     r.net.read_soon();
     r.net.frame(true, Instant::now());
