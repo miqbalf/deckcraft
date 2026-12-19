@@ -125,18 +125,31 @@ impl HostMentions {
 /// The text after an `@` before the caret that the picker searches for: the `@`'s character
 /// index and the query. `None` when the caret is not in one: no `@` at a word start within
 /// [`MAX_QUERY_CHARS`], a line break or another `@` between, a query that starts or ends with a
-/// space, or one that starts with a person already chosen (`chosen` labels).
+/// space, or one that starts with a person already chosen (`chosen` labels). An email address
+/// typed after the `@` (`@bob@x.org`) is one query, `bob@x.org`, so the page can offer the
+/// address: the query then holds that one `@` and no space.
 #[must_use]
 pub fn active_query(text: &str, caret: usize, chosen: &[String]) -> Option<(usize, String)> {
     let chars: Vec<char> = text.chars().collect();
     let caret = caret.min(chars.len());
     let from = caret.saturating_sub(MAX_QUERY_CHARS + 1);
-    let at = (from..caret).rev().find(|&i| chars[i] == '@' || chars[i] == '\n')?;
-    if chars[at] != '@' || (at > 0 && !chars[at - 1].is_whitespace()) {
+    let starts = |i: usize| i == 0 || chars[i - 1].is_whitespace();
+    let mut at = (from..caret).rev().find(|&i| chars[i] == '@' || chars[i] == '\n')?;
+    let mut inner = false;
+    if chars[at] == '@' && !starts(at) {
+        // The `@` inside an address: the mention's `@` is the one that starts the word.
+        at = (from..at).rev().find(|&i| chars[i] == '@' || chars[i].is_whitespace())?;
+        inner = true;
+    }
+    if chars[at] != '@' || !starts(at) {
         return None;
     }
     let q: String = chars[at + 1..caret].iter().collect();
-    if q.chars().count() > MAX_QUERY_CHARS || q.starts_with(char::is_whitespace) || q.ends_with(char::is_whitespace) {
+    if q.chars().count() > MAX_QUERY_CHARS
+        || q.starts_with(char::is_whitespace)
+        || q.ends_with(char::is_whitespace)
+        || (inner && (q.starts_with('@') || q.contains(char::is_whitespace)))
+    {
         return None;
     }
     if chosen.iter().any(|l| q == *l || q.starts_with(&format!("{l} "))) {
