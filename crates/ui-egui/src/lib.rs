@@ -376,6 +376,10 @@ pub struct SlideApp {
     /// Desktop Share's answer per open presentation (uid → its file then, the route): the lookup
     /// runs once per presentation and file, not per frame or per press (`app::share`).
     share_routes: HashMap<u64, (String, craft_share::ShareRoute)>,
+    /// Desktop: the presentation that is the launcher's Nextcloud file (`--live-session`), its
+    /// working copy's path, and that file's route (`craft_share::live_route`). Only this
+    /// presentation, unsaved (live) or saved as the working copy, takes it (`app::share`).
+    launcher_share: Option<(u64, String, craft_share::ShareRoute)>,
     /// Saves handed to a page that answers each, waiting for its answer (`app::host_saves`).
     pending_host_saves: Vec<app::host_saves::PendingHostSave>,
     /// Comment @mentions through the framing page ([`mentions`]).

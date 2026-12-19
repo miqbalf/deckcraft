@@ -4,7 +4,7 @@ members = ["crates/*", "apps/*", "xtask"]
 default-members = ["crates/*", "apps/deckcraft", "apps/deckcraft-cli"]
 
 [workspace.package]
-version = "0.19.3"
+version = "0.19.4"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
@@ -91,12 +91,13 @@ craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "63196e66f3
 # install this fork's unsigned builds from its udincraft-v* releases; the others stay as they were.
 craft-update = { git = "https://github.com/miqbalf/craft-libs", version = "=0.1.0", rev = "adbb69f094e001aa53dbf78e8c0036b9c291d013", features = ["egui"] }
 # craft-ui from the miqbalf fork: it carries craft_ui::presence (live co-editing, Ruling D21), at
-# feat/share-hook 0434267c (a fast-forward of 71e6ef89), the same rev as craft-share and
-# craft-web-host. Every other craft-libs crate stays on its storytold rev.
+# feat/share-hook 0434267c (a fast-forward of 71e6ef89), the same rev as craft-web-host.
+# Every other craft-libs crate stays on its storytold rev.
 craft-ui = { git = "https://github.com/miqbalf/craft-libs", rev = "0434267cbc03705d1a4a22986bfc533ae92b812b", version = "=0.1.0" }
-# Share (Nextcloud sharing or "No Nextcloud connected"): the miqbalf fork's feat/share-hook, std
-# and serde only.
-craft-share = { git = "https://github.com/miqbalf/craft-libs", rev = "0434267cbc03705d1a4a22986bfc533ae92b812b", version = "0.1.0" }
+# Share (Nextcloud sharing or "No Nextcloud connected"): the miqbalf fork's main e79bf99b, which
+# adds the launcher's live-session file (`live_route`, `ShareRoute::NextcloudFile`). std, serde and
+# serde_json only, so it sits next to craft-ui and craft-web-host at 0434267c without a clash.
+craft-share = { git = "https://github.com/miqbalf/craft-libs", rev = "e79bf99bc0286b36e745d57aef6d2fbe21806380", version = "0.1.0" }
 # The clipboard's HTML importer (W8, CP-W0 requirements): Word, Google Docs, ONLYOFFICE and
 # LibreOffice markup into the flow model. From the miqbalf fork's feat/html-clipboard-paste-fork
 # (the CP-W0 fixtures plus craft-html's clipboard fixes) until it merges upstream; craft-flow and

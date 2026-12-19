@@ -116,6 +116,7 @@ impl SlideApp {
             host_start: None,
             host_file: None,
             share_routes: HashMap::new(),
+            launcher_share: None,
             pending_host_saves: Vec::new(),
             mentions: crate::mentions::Mentions::default(),
             host_fonts_coming: false,

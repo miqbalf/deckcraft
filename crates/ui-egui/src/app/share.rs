@@ -7,6 +7,9 @@
 //!   (`share: true`), showing the file that page opened. The page is asked (`deckcraft:share`).
 //! - [`ShareRoute::NextcloudDesktop`]: the desktop app, the presentation's file in a folder the
 //!   Nextcloud desktop client syncs. Nextcloud's Files app opens at it in the default browser.
+//! - [`ShareRoute::NextcloudFile`]: the desktop app, the presentation the launcher opened from
+//!   Nextcloud ([`SlideApp::share_launcher_file`]), live or as its working copy. That file's own
+//!   sharing opens in the default browser. Any other presentation keeps the synced-folder lookup.
 //! - [`ShareRoute::None`]: anything else (the plain web build, an unsaved presentation, a file
 //!   outside a synced folder, another presentation than the one the page opened). The app says
 //!   [`craft_share::NO_NEXTCLOUD`] and does nothing else: Share never exports, mails or opens a
@@ -35,8 +38,16 @@ impl SlideApp {
             let same = self.host_file.as_ref().is_some_and(|(u, p)| *u == uid && *p == path);
             return if same { ShareRoute::NextcloudWebHost } else { ShareRoute::None };
         }
-        let (Some(route), Some(path)) = (&self.services.share_route, path) else { return ShareRoute::None };
         let open: Vec<u64> = self.session.documents().iter().map(|d| d.uid).collect();
+        if self.launcher_share.as_ref().is_some_and(|(u, _, _)| !open.contains(u)) {
+            self.launcher_share = None;
+        }
+        // The launcher's file: live (no path of its own) or saved as its working copy. Saved
+        // anywhere else (Save As), it is another file.
+        if let Some((_, _, route)) = self.launcher_share.as_ref().filter(|(u, file, _)| *u == uid && path.as_ref().is_none_or(|p| p == file)) {
+            return route.clone();
+        }
+        let (Some(route), Some(path)) = (&self.services.share_route, path) else { return ShareRoute::None };
         self.share_routes.retain(|u, _| open.contains(u));
         if let Some((known, answer)) = self.share_routes.get(&uid)
             && *known == path
@@ -44,30 +55,45 @@ impl SlideApp {
             return answer.clone();
         }
         let answer = match route(Path::new(&path)) {
-            desktop @ ShareRoute::NextcloudDesktop { .. } => desktop,
+            desktop @ (ShareRoute::NextcloudDesktop { .. } | ShareRoute::NextcloudFile { .. }) => desktop,
             // Only a framing page can take a web share request.
-            _ => ShareRoute::None,
+            ShareRoute::NextcloudWebHost | ShareRoute::None => ShareRoute::None,
         };
         self.share_routes.insert(uid, (path, answer.clone()));
         answer
     }
 
+    /// Desktop: presentation `uid` is the launcher's Nextcloud file, whose working copy is `file`
+    /// and whose Share goes to `route` (`craft_share::live_route` of the launcher's session). It
+    /// holds while that presentation has no path (live) or `file`'s; other presentations, and
+    /// this one saved elsewhere, keep the desktop lookup.
+    pub fn share_launcher_file(&mut self, uid: u64, file: &str, route: ShareRoute) {
+        self.launcher_share = Some((uid, file.to_owned(), route));
+    }
+
     /// `file.share`: open Nextcloud's sharing for the active presentation, or say that no
     /// Nextcloud is connected.
     pub fn share(&mut self) -> Result<Value, String> {
-        match self.share_route().action() {
+        let route = self.share_route();
+        let name = match route {
+            ShareRoute::NextcloudWebHost => "nextcloudWeb",
+            ShareRoute::NextcloudDesktop { .. } => "nextcloudDesktop",
+            ShareRoute::NextcloudFile { .. } => "nextcloudFile",
+            ShareRoute::None => "none",
+        };
+        match route.action() {
             ShareAction::PostToHost => {
                 let post = self.services.host_share.as_mut().ok_or_else(|| craft_share::NO_NEXTCLOUD.to_string())?;
                 post()?;
-                Ok(json!({"route": "nextcloudWeb"}))
+                Ok(json!({"route": name}))
             }
             ShareAction::OpenUrl(url) => {
                 self.open_url(&url);
-                Ok(json!({"route": "nextcloudDesktop", "url": url}))
+                Ok(json!({"route": name, "url": url}))
             }
             ShareAction::Notice(text) => {
                 self.notify(text);
-                Ok(json!({"route": "none", "message": text}))
+                Ok(json!({"route": name, "message": text}))
             }
         }
     }
