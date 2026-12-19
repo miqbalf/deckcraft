@@ -11,7 +11,9 @@
 //! same bodies and answers as the page's `/apps/craft_office/mentions/*`), and the answer is read
 //! as the page reads it: the same checks before a request, the same status codes, and the page's
 //! answer message read by [`mention_wire::parse`], as the web app reads it. A token the server
-//! refused (401) is never used again; the launcher renews into a new one.
+//! refused (401) is never used again; the launcher renews into a new one. One difference from the
+//! page: a refused or missing token is [`SIGNED_OUT`] (sign in through the launcher), not the
+//! page's `session_expired`, which tells the user to reload a page the desktop does not have.
 //!
 //! Requests go only to the session's `server` (https; http only on this computer), the token only
 //! in the [`TOKEN_HEADER`] header, and no redirect is followed. Neither the token nor what is sent
@@ -23,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use deckcraft_engine::model::MentionKind;
 use deckcraft_ui_egui::mention_wire;
-use deckcraft_ui_egui::mentions::{HostMentionFn, MentionIn, MentionOut, Note};
+use deckcraft_ui_egui::mentions::{HostMentionFn, MentionIn, MentionOut, Note, SIGNED_OUT};
 use serde_json::{Value, json};
 
 /// The token routes, under the server's base URL. `index.php` works with and without pretty URLs.
@@ -181,11 +183,14 @@ pub fn request(creds: &Creds, out: &MentionOut) -> Option<Request> {
     }
 }
 
-/// An HTTP status as the page's error code (`errorCode`).
+/// An HTTP status as the page's error code (`errorCode`), except that signed out is the
+/// desktop's [`SIGNED_OUT`].
 #[must_use]
 pub fn error_code(status: u16) -> &'static str {
     match status {
-        401 | 412 => "session_expired",
+        // Signed out (the token expired or was refused), or the request token expired: the
+        // launcher's sign-in gives a new one.
+        401 | 412 => SIGNED_OUT,
         429 => "busy",
         400 => "bad_request",
         403 => "forbidden",
@@ -284,11 +289,11 @@ impl MentionNet {
 
     /// The window's [`HostMentionFn`]: each message goes to the server on a thread of its own and
     /// its answer comes back through `deliver`. Without a usable token it is not sent
-    /// (`session_expired`).
+    /// ([`SIGNED_OUT`]).
     pub fn host(&self) -> HostMentionFn {
         let (shared, http, deliver) = (self.shared.clone(), self.http.clone(), self.deliver.clone());
         Box::new(move |out: &MentionOut| {
-            let creds = lock(&shared).creds.clone().ok_or_else(|| "session_expired".to_owned())?;
+            let creds = lock(&shared).creds.clone().ok_or_else(|| SIGNED_OUT.to_owned())?;
             let (shared, http, deliver, out) = (shared.clone(), http.clone(), deliver.clone(), out.clone());
             std::thread::Builder::new()
                 .name("mentions".into())

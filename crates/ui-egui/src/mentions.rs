@@ -269,6 +269,13 @@ pub const MAIL_FAILED_TEXT: &str = "the email could not be sent";
 pub const PASSWORD_REQUIRED_TEXT: &str = "this server needs a password on email shares, so share it from the Share panel";
 pub const RATE_LIMITED_TEXT: &str = "they were already told about this file many times today, try again tomorrow";
 pub const SESSION_EXPIRED_TEXT: &str = "your session ended, reload the page to sign in again";
+/// The desktop's assist token is missing, expired or refused ([`SIGNED_OUT`]): there is no page
+/// to reload, the launcher signs in again. Not in [`MENTION_TEXTS`] until craft-i18n has its
+/// Indonesian row for `live::id` to follow; until then it shows in English.
+pub const SIGNED_OUT_TEXT: &str = "you're signed out, sign in through udinCraft Launcher";
+/// The desktop host's code for a missing or refused assist token (the page says
+/// `session_expired` instead).
+pub const SIGNED_OUT: &str = "signed_out";
 /// A user told in Nextcloud whose email failed.
 pub const NOT_EMAILED_TEXT: &str = "{name} was told in Nextcloud, but the email could not be sent.";
 /// Share and mention: shared and told in Nextcloud, the email failed.
@@ -605,7 +612,7 @@ impl Mentions {
 /// failed (`no_share_permission`, `mail_share_off`, `share_failed`, and a share whose
 /// notification or mail did not go out: `notify_failed`, `mail_failed`). Anything else reads as
 /// unavailable; `password_required`, `rate_limited` and `session_expired` are the server's final
-/// codes (craft_office MN1 review fixes).
+/// codes (craft_office MN1 review fixes), and [`SIGNED_OUT`] the desktop host's.
 #[must_use]
 pub fn error_text(code: &str) -> &'static str {
     match code {
@@ -620,6 +627,7 @@ pub fn error_text(code: &str) -> &'static str {
         "password_required" => PASSWORD_REQUIRED_TEXT,
         "rate_limited" => RATE_LIMITED_TEXT,
         "session_expired" => SESSION_EXPIRED_TEXT,
+        SIGNED_OUT => SIGNED_OUT_TEXT,
         "notify_failed" => NOTIFY_FAILED_TEXT,
         "mail_failed" => MAIL_FAILED_TEXT,
         _ => UNAVAILABLE_TEXT,
