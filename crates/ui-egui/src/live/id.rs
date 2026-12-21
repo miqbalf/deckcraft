@@ -34,6 +34,7 @@ pub(super) const ID: &[(&str, &str)] = &[
         "mereka sudah berkali-kali diberi tahu tentang berkas ini hari ini, coba lagi besok",
     ),
     ("your session ended, reload the page to sign in again", "sesi Anda berakhir, muat ulang halaman untuk masuk lagi"),
+    ("you're signed out, sign in through udinCraft Launcher", "Anda sudah keluar, masuk lagi melalui udinCraft Launcher"),
     ("{name} was told in Nextcloud, but the email could not be sent.", "{name} sudah diberi tahu di Nextcloud, tetapi email tidak dapat dikirim."),
     (
         "Shared with {name} and told them in Nextcloud, but the email could not be sent.",

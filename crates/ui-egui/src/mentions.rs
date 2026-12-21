@@ -270,8 +270,7 @@ pub const PASSWORD_REQUIRED_TEXT: &str = "this server needs a password on email 
 pub const RATE_LIMITED_TEXT: &str = "they were already told about this file many times today, try again tomorrow";
 pub const SESSION_EXPIRED_TEXT: &str = "your session ended, reload the page to sign in again";
 /// The desktop's assist token is missing, expired or refused ([`SIGNED_OUT`]): there is no page
-/// to reload, the launcher signs in again. Not in [`MENTION_TEXTS`] until craft-i18n has its
-/// Indonesian row for `live::id` to follow; until then it shows in English.
+/// to reload, the launcher signs in again.
 pub const SIGNED_OUT_TEXT: &str = "you're signed out, sign in through udinCraft Launcher";
 /// The desktop host's code for a missing or refused assist token (the page says
 /// `session_expired` instead).
@@ -311,6 +310,7 @@ pub const MENTION_TEXTS: &[&str] = &[
     PASSWORD_REQUIRED_TEXT,
     RATE_LIMITED_TEXT,
     SESSION_EXPIRED_TEXT,
+    SIGNED_OUT_TEXT,
     NOT_EMAILED_TEXT,
     SHARED_NOT_EMAILED_TEXT,
     SHARED_NOT_TOLD_TEXT,
